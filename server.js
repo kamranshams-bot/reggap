@@ -402,6 +402,81 @@ app.get('/api/policy-files/:fileId/text', requireApproved, wrap(async (req, res)
   res.json({ text: f.extracted_text });
 }));
 
+// ---- Gap analysis (keyword screen, same method as the prototype) ----
+const GAP_STOP = new Set('the a an and or of to in for on by with be is are was were as at from that this it its any all each such which their they them must shall should will may not if than into under within who whom our your been being have has had also'.split(' '));
+const GAP_MODAL = /\b(must|shall|required|requires|should|ensure|maintain|retain|report|verify|document|review|within|at least|no later than|provide|monitor)\b/i;
+function gapStem(w) {
+  if (w.length > 5 && w.endsWith('ing')) return w.slice(0, -3);
+  if (w.length > 4 && w.endsWith('ed')) return w.slice(0, -2);
+  if (w.length > 3 && w.endsWith('s')) return w.slice(0, -1);
+  return w;
+}
+function gapTerms(s) {
+  return [...new Set(String(s).toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/)
+    .filter(w => w.length > 2 && !GAP_STOP.has(w)).map(gapStem))];
+}
+function gapSentences(t) {
+  return String(t).split(/(?<=[.;:!?])\s+|\n+/).map(x => x.trim()).filter(x => x.length > 15);
+}
+function gapNumbers(x) { return (String(x).match(/\d+/g) || []); }
+
+function analyseGap(regText, polText) {
+  const reqs = gapSentences(regText).filter(x => GAP_MODAL.test(x)).map((text, i) => ({ id: 'R' + (i + 1), text, t: gapTerms(text) })).filter(r => r.t.length);
+  const clauses = gapSentences(polText).map((text, i) => ({ id: 'P' + (i + 1), text, t: new Set(gapTerms(text)) }));
+  const rows = reqs.map(r => {
+    let best = null, bestScore = 0;
+    clauses.forEach(c => {
+      const hit = r.t.filter(w => c.t.has(w)).length;
+      const score = hit / r.t.length;
+      if (score > bestScore) { bestScore = score; best = c; }
+    });
+    let level = bestScore >= 0.6 ? 'Covered' : bestScore >= 0.3 ? 'Partial' : 'Gap';
+    const note = [];
+    const reqNums = gapNumbers(r.text);
+    if (best && reqNums.length && !reqNums.some(n => gapNumbers(best.text).includes(n))) {
+      if (level === 'Covered') level = 'Partial';
+      note.push('Figure in the requirement (' + reqNums.join(', ') + ') does not appear in the matched clause: check the value.');
+    }
+    const missing = best ? r.t.filter(w => !best.t.has(w)).slice(0, 8) : r.t.slice(0, 8);
+    return { id: r.id, text: r.text, level, score: Math.round(bestScore * 100), clauseId: best ? best.id : '', clause: best ? best.text : '', missing, note: note.join(' ') };
+  });
+  const counts = { Covered: 0, Partial: 0, Gap: 0 };
+  rows.forEach(r => counts[r.level]++);
+  return { at: new Date().toISOString().slice(0, 16).replace('T', ' '), rows, counts, reqCount: reqs.length, clauseCount: clauses.length };
+}
+
+async function documentText(table, fileTable, ownerCol, id) {
+  const r = await db.execute({ sql: `SELECT extracted_text FROM ${fileTable} WHERE ${ownerCol} = ? ORDER BY id`, args: [id] });
+  return r.rows.map(x => x.extracted_text).filter(Boolean).join('\n\n');
+}
+app.get('/api/circulars/:id/text', requireApproved, wrap(async (req, res) => {
+  res.json({ text: await documentText('circulars', 'circular_files', 'circular_id', req.params.id) });
+}));
+app.get('/api/policies/:id/text', requireApproved, wrap(async (req, res) => {
+  res.json({ text: await documentText('policies', 'policy_files', 'policy_id', req.params.id) });
+}));
+
+app.post('/api/gap-analyses', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  if (!String(b.reg || '').trim() || !String(b.pol || '').trim()) return res.status(400).json({ error: 'Both the regulatory text and the policy text are needed.' });
+  const result = analyseGap(b.reg, b.pol);
+  const r = await db.execute({ sql: 'INSERT INTO gap_analyses (name, circular_id, policy_id, result) VALUES (?, ?, ?, ?)',
+    args: [b.name || '', b.circularId ? Number(b.circularId) : null, b.policyId ? Number(b.policyId) : null, JSON.stringify(result)] });
+  await audit(req.user.email, `Ran gap analysis: ${b.name || 'untitled'} (${result.counts.Gap} gaps, ${result.counts.Partial} partial)`);
+  res.status(201).json({ ok: true, id: Number(r.lastInsertRowid) });
+}));
+
+app.get('/api/gap-analyses', requireApproved, wrap(async (req, res) => {
+  const r = await db.execute('SELECT id, name, created_at, result FROM gap_analyses ORDER BY id DESC');
+  res.json({ analyses: r.rows.map(x => ({ id: Number(x.id), name: x.name, createdAt: x.created_at, counts: JSON.parse(x.result).counts })) });
+}));
+
+app.get('/api/gap-analyses/:id', requireApproved, wrap(async (req, res) => {
+  const x = (await db.execute({ sql: 'SELECT * FROM gap_analyses WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!x) return res.status(404).json({ error: 'Not found.' });
+  res.json({ analysis: { id: Number(x.id), name: x.name, circularId: x.circular_id, policyId: x.policy_id, createdAt: x.created_at, ...JSON.parse(x.result) } });
+}));
+
 app.get('/api/reminders', requireApproved, wrap(async (req, res) => {
   const soon = addDays(WINDOW_DAYS);
   const now = today();

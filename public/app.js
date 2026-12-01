@@ -179,6 +179,70 @@
       (files || '<p class="muted">No documents yet.</p>') + '<div id="polText"></div></div>';
   }
 
+  /* ---------- gap analysis ---------- */
+  let gapTab = 'input', gapCurrent = null;
+  function gapTabs() {
+    return '<div class="tabs"><button class="ghost' + (gapTab === 'input' ? ' on' : '') + '" data-gtab="input">1. Inputs</button> ' +
+      '<button class="ghost' + (gapTab === 'result' ? ' on' : '') + '" data-gtab="result">2. Results</button></div>';
+  }
+  async function gapView(msg, isErr) {
+    const [{ circulars }, { policies }, { analyses }] = await Promise.all([api('/api/circulars'), api('/api/policies'), api('/api/gap-analyses')]);
+    if (gapTab === 'input') {
+      const cOpts = '<option value="">Paste text instead</option>' + circulars.map(c => '<option value="' + c.id + '">' + esc(c.ref + ' - ' + c.title) + '</option>').join('');
+      const pOpts = '<option value="">Paste text instead</option>' + policies.map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('');
+      return gapTabs() + '<div class="card"><h2>Gap analysis: regulation against internal policy</h2>' + (msg ? notice(msg, isErr) : '') +
+        '<p class="muted">Pick a circular and a policy. Their extracted PDF text is used. Or upload or paste text. The screen finds requirement sentences (words such as must, shall, retain, verify) and matches each to the closest policy clause. Every finding needs review by a compliance professional.</p>' +
+        '<form id="gapForm"><div class="row">' +
+        '<label>Analysis name<input name="name" placeholder="e.g. Operational risk vs OPS-POL-01"></label>' +
+        '<label>Circular<select name="circularId">' + cOpts + '</select></label>' +
+        '<label>Policy<select name="policyId">' + pOpts + '</select></label></div>' +
+        '<div class="row"><label>Upload regulation text (.txt or .md)<input type="file" accept=".txt,.md,.csv" data-file="reg"></label>' +
+        '<label>Upload policy text (.txt or .md)<input type="file" accept=".txt,.md,.csv" data-file="pol"></label></div>' +
+        '<label>Regulatory requirements text<textarea name="reg" id="regText"></textarea></label>' +
+        '<label>Internal policy text<textarea name="pol" id="polText"></textarea></label>' +
+        '<button class="primary">Run gap analysis</button></form></div>';
+    }
+    const id = gapCurrent || (analyses[0] && analyses[0].id);
+    if (!id) return gapTabs() + '<div class="card muted">No analysis run yet. Use step 1 first.</div>';
+    const { analysis: g } = await api('/api/gap-analyses/' + id);
+    const runs = analyses.map(a => '<option value="' + a.id + '"' + (a.id === id ? ' selected' : '') + '>' + esc(a.name || 'Untitled') + ' · ' + esc(a.createdAt) + '</option>').join('');
+    const rows = g.rows.map(r => '<tr><td>' + esc(r.id) + '</td><td style="max-width:330px">' + esc(r.text) + '</td>' +
+      '<td><span class="pill ' + r.level + '">' + r.level + '</span><br><span class="small">' + r.score + '% match</span></td>' +
+      '<td class="small">' + (r.clause ? '<b>' + esc(r.clauseId) + ':</b> ' + esc(r.clause) : '<span class="muted">No related clause found</span>') +
+      (r.missing.length && r.level !== 'Covered' ? '<br>Terms not found in clause: ' + esc(r.missing.join(', ')) : '') +
+      (r.note ? '<br><span class="over">' + esc(r.note) + '</span>' : '') + '</td></tr>').join('');
+    const open = g.rows.filter(r => r.level !== 'Covered');
+    const cOpts = circulars.map(c => '<option value="' + c.id + '"' + (c.id === g.circularId ? ' selected' : '') + '>' + esc(c.ref) + '</option>').join('');
+    return gapTabs() + (msg ? notice(msg, isErr) : '') +
+      '<div class="card"><label>Analysis<select data-gview="1">' + runs + '</select></label></div>' +
+      '<div class="grid">' +
+      '<div class="stat"><b>' + g.counts.Covered + '</b><span><span class="pill Covered">Covered</span></span></div>' +
+      '<div class="stat"><b>' + g.counts.Partial + '</b><span><span class="pill Partial">Partial</span></span></div>' +
+      '<div class="stat"><b>' + g.counts.Gap + '</b><span><span class="pill Gap">Gap</span></span></div></div>' +
+      '<div class="card"><h2>' + esc(g.name || 'Gap analysis') + '</h2><p class="muted">Run ' + esc(g.createdAt) + ' · ' + g.reqCount + ' requirement sentences · ' + g.clauseCount + ' policy clauses</p>' +
+      '<table><tr><th>Req</th><th>Requirement</th><th>Result</th><th>Closest policy clause</th></tr>' +
+      (rows || '<tr><td colspan=4 class="muted">No requirement sentences found. Check the text includes words such as must or shall.</td></tr>') + '</table></div>' +
+      '<div class="card"><h2>Turn gaps into actions</h2>' +
+      (open.length ? '<form id="gapToActions" class="row"><label>Circular to attach to<select name="circularId">' + cOpts + '</select></label>' +
+        '<label>Owner<input name="owner" required></label><label>Due<input type="date" name="due" required></label>' +
+        '<input type="hidden" name="analysisId" value="' + g.id + '"><button class="primary" style="align-self:end">Add ' + open.length + ' open items</button></form>' :
+        '<p class="muted">No open gaps or partial matches.</p>') + '</div>' +
+      '<div class="card"><h2>Export text</h2><button class="ghost" data-gaptext="' + g.id + '">Generate gap report text</button><div id="gaptext"></div></div>';
+  }
+
+  function gapReportText(g) {
+    const out = ['GAP ANALYSIS REPORT - ' + (g.name || 'Untitled'), 'Run: ' + g.createdAt + ' UTC',
+      'Covered: ' + g.counts.Covered + '   Partial: ' + g.counts.Partial + '   Gap: ' + g.counts.Gap,
+      'Method: keyword screen. Every finding needs review by a compliance professional.', ''];
+    g.rows.forEach(r => {
+      out.push(r.id + ' [' + r.level + ', ' + r.score + '% match] ' + r.text);
+      out.push('   Closest clause: ' + (r.clause ? r.clauseId + ' ' + r.clause : 'none'));
+      if (r.missing.length && r.level !== 'Covered') out.push('   Terms not found: ' + r.missing.join(', '));
+      if (r.note) out.push('   Note: ' + r.note);
+    });
+    return out.join('\n');
+  }
+
   /* ---------- rendering and events ---------- */
   async function render(msg, isErr) {
     nav.hidden = false;
@@ -191,6 +255,7 @@
       else if (view === 'circ') html = await circularList(msg, isErr);
       else if (view === 'pol' && openId) html = await policyDetail(openId, msg, isErr);
       else if (view === 'pol') html = await policyList(msg, isErr);
+      else if (view === 'gap') html = await gapView(msg, isErr);
       else html = await adminView();
       app.innerHTML = html;
     } catch (err) {
@@ -210,6 +275,18 @@
     try {
       if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
       if (t.dataset.back) { openId = null; return render(); }
+      if (t.dataset.gtab) { gapTab = t.dataset.gtab; return render(); }
+      if (t.dataset.gaptext) {
+        const { analysis: g } = await api('/api/gap-analyses/' + t.dataset.gaptext);
+        document.getElementById('gaptext').innerHTML = '<pre id="gtxt">' + esc(gapReportText(g)) + '</pre><button class="ghost" data-copy="gtxt">Copy</button> <span class="muted" id="copyMsg"></span>';
+        return;
+      }
+      if (t.dataset.copy) {
+        const txt = document.getElementById(t.dataset.copy).textContent;
+        try { await navigator.clipboard.writeText(txt); document.getElementById('copyMsg').textContent = 'Copied.'; }
+        catch (err) { document.getElementById('copyMsg').textContent = 'Copy blocked here: select the text and copy it.'; }
+        return;
+      }
       if (t.dataset.popen) { view = 'pol'; openId = t.dataset.popen; return render(); }
       if (t.dataset.pback) { openId = null; return render(); }
       if (t.dataset.ptext) {
@@ -290,6 +367,14 @@
           hideProgress('progressBox');
           setStatus('addStatus', err.message, true);
         }
+        return;
+      }
+      if (t.dataset.gview) { gapCurrent = t.value; return render(); }
+      if (t.dataset.file) {
+        const f = t.files && t.files[0];
+        if (!f) return;
+        const text = await f.text();
+        document.getElementById(t.dataset.file === 'reg' ? 'regText' : 'polText').value = text;
         return;
       }
       if (t.id === 'polAddPdf') {
@@ -380,6 +465,26 @@
           setStatus('addStatus', err.message, true);
           return;
         }
+      }
+      if (f.id === 'gapForm') {
+        const body = { name: d.name, circularId: d.circularId, policyId: d.policyId, reg: d.reg, pol: d.pol };
+        const load = async (kind, id) => (await api('/api/' + kind + '/' + id + '/text')).text;
+        if (!body.reg.trim() && body.circularId) body.reg = await load('circulars', body.circularId);
+        if (!body.pol.trim() && body.policyId) body.pol = await load('policies', body.policyId);
+        if (!body.reg.trim() || !body.pol.trim()) return render('Choose a circular or policy with an attached PDF, or paste or upload the text.', true);
+        const created = await api('/api/gap-analyses', { method: 'POST', body });
+        gapCurrent = created.id; gapTab = 'result';
+        return render('Gap analysis run.');
+      }
+      if (f.id === 'gapToActions') {
+        const { analysis: g } = await api('/api/gap-analyses/' + d.analysisId);
+        const items = g.rows.filter(r => r.level !== 'Covered');
+        for (const r of items) {
+          await api('/api/circulars/' + d.circularId + '/actions', { method: 'POST', body: {
+            action: (r.level === 'Gap' ? 'Close gap ' : 'Review partial match ') + r.id + ': ' + r.text.slice(0, 180), owner: d.owner, due: d.due } });
+        }
+        view = 'circ'; openId = d.circularId;
+        return render('Added ' + items.length + ' open items to the circular.');
       }
       if (f.id === 'addPol') {
         const file = window.__pendingPol;
