@@ -363,8 +363,8 @@ app.patch('/api/policies/:id', requireApproved, wrap(async (req, res) => {
   const b = req.body;
   const cur = (await db.execute({ sql: 'SELECT * FROM policies WHERE id = ?', args: [req.params.id] })).rows[0];
   if (!cur) return res.status(404).json({ error: 'Not found.' });
-  await db.execute({ sql: 'UPDATE policies SET owner = ?, version = ?, approved = ?, review_due = ?, summary = ? WHERE id = ?',
-    args: [b.owner ?? cur.owner, b.version ?? cur.version, b.approved ?? cur.approved, b.reviewDue ?? cur.review_due, b.summary ?? cur.summary, cur.id] });
+  await db.execute({ sql: 'UPDATE policies SET name = ?, owner = ?, version = ?, approved = ?, review_due = ?, summary = ? WHERE id = ?',
+    args: [(b.name || cur.name), b.owner ?? cur.owner, b.version ?? cur.version, b.approved ?? cur.approved, b.reviewDue ?? cur.review_due, b.summary ?? cur.summary, cur.id] });
   await audit(req.user.email, `Updated policy ${cur.name}`);
   res.json({ ok: true });
 }));

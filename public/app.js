@@ -167,7 +167,7 @@
       '<button class="ghost" data-ptext="' + f.id + '">View extracted text</button></p>').join('');
     return '<a class="link" data-pback="1">&larr; All policies</a>' +
       '<div class="card"><h2>' + esc(p.name) + '</h2>' + (msg ? notice(msg, isErr) : '') +
-      '<form id="polDetailForm"><div class="row"><label>Owner<input name="owner" value="' + esc(p.owner) + '"></label>' +
+      '<form id="polDetailForm"><div class="row"><label>Policy name<input name="name" value="' + esc(p.name) + '" required></label><label>Owner<input name="owner" value="' + esc(p.owner) + '"></label>' +
       '<label>Version<input name="version" value="' + esc(p.version) + '"></label>' +
       '<label>Approved<input type="date" name="approved" value="' + esc(p.approved) + '"></label>' +
       '<label>Next review due<input type="date" name="reviewDue" value="' + esc(p.reviewDue) + '"></label></div>' +
