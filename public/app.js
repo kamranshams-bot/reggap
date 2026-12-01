@@ -103,6 +103,9 @@
       '<label>Upload PDF<input type="file" id="pdfUpload" accept="application/pdf"></label>' +
       '<div id="progressBox" style="display:none"></div>' +
       '<table><tr><th>File</th><th>Text</th><th></th></tr>' + (fileRows || '<tr><td colspan=3 class="muted">No documents yet.</td></tr>') + '</table>' +
+      files.map(f => '<h3>' + esc(f.filename) + '</h3><iframe title="' + esc(f.filename) + '" src="/api/files/' + f.id +
+        '" style="width:100%;height:640px;border:1px solid #e5e7eb;border-radius:8px"></iframe>' +
+        '<p><a class="link" href="/api/files/' + f.id + '" target="_blank">Open in a new tab</a></p>').join('') +
       '<div id="pdfText"></div></div>';
     return '<a class="link" data-back="1">&larr; All circulars</a>' +
       '<div class="card"><h2>' + esc(c.ref) + ' - ' + esc(c.title) + '</h2>' +
