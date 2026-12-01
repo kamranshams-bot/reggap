@@ -1,0 +1,20 @@
+{
+  "name": "regGap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Regulatory circular tracker with actions, sign-off and deadline reminders",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^10.5.0"
+  }
+}

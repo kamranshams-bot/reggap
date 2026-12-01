@@ -1,0 +1,59 @@
+// Database access. Uses Turso (hosted SQLite) when TURSO_DATABASE_URL is set,
+// and a local SQLite file otherwise. Both use the same libSQL client API.
+import fs from 'node:fs';
+import { createClient } from '@libsql/client';
+
+const url = process.env.TURSO_DATABASE_URL || 'file:data/app.db';
+const authToken = process.env.TURSO_AUTH_TOKEN || undefined;
+
+if (url.startsWith('file:')) {
+  fs.mkdirSync('data', { recursive: true });
+}
+
+export const db = createClient({ url, authToken });
+
+export async function initDb() {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS circulars (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ref TEXT NOT NULL UNIQUE,
+        regulator TEXT NOT NULL,
+        title TEXT NOT NULL,
+        received TEXT NOT NULL,
+        deadline TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        assessed INTEGER NOT NULL DEFAULT 0,
+        signed_by TEXT NOT NULL DEFAULT '',
+        signed_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        circular_id INTEGER NOT NULL REFERENCES circulars(id) ON DELETE CASCADE,
+        action TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        owner_email TEXT NOT NULL DEFAULT '',
+        due TEXT NOT NULL DEFAULT '',
+        done INTEGER NOT NULL DEFAULT 0,
+        last_reminded TEXT NOT NULL DEFAULT ''
+      )`,
+      `CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_email TEXT NOT NULL,
+        text TEXT NOT NULL,
+        at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+    ],
+    'write'
+  );
+}

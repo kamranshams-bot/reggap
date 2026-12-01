@@ -1,0 +1,291 @@
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { db, initDb } from './db.js';
+import { sendMail } from './mail.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+const ADMIN_EMAIL = normEmail(process.env.ADMIN_EMAIL);
+const REMINDER_SECRET = process.env.REMINDER_SECRET || '';
+const WINDOW_DAYS = Number(process.env.REMINDER_WINDOW_DAYS || 7);
+
+let JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  JWT_SECRET = crypto.randomBytes(32).toString('hex');
+  console.warn('JWT_SECRET is not set: a random one is used, so users must log in again after a restart.');
+}
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+app.use(express.static(path.join(__dirname, 'public')));
+
+// ---------- helpers ----------
+
+function normEmail(v) { return String(v || '').trim().toLowerCase(); }
+function today() { return new Date().toISOString().slice(0, 10); }
+function addDays(n) { return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10); }
+function publicUser(u) { return { id: u.id, email: u.email, name: u.name, role: u.role, status: u.status }; }
+
+async function currentUser(req) {
+  const token = req.cookies?.token;
+  if (!token) return null;
+  try {
+    const { uid } = jwt.verify(token, JWT_SECRET);
+    const r = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [uid] });
+    return r.rows[0] || null;
+  } catch { return null; }
+}
+
+async function requireApproved(req, res, next) {
+  const u = await currentUser(req);
+  if (!u) return res.status(401).json({ error: 'Log in first.' });
+  if (u.status !== 'approved') return res.status(403).json({ error: 'Your account is waiting for approval.' });
+  req.user = u;
+  next();
+}
+
+async function requireAdmin(req, res, next) {
+  const u = await currentUser(req);
+  if (!u || u.role !== 'admin' || u.status !== 'approved') return res.status(403).json({ error: 'Administrators only.' });
+  req.user = u;
+  next();
+}
+
+async function audit(email, text) {
+  await db.execute({ sql: 'INSERT INTO audit_log (user_email, text) VALUES (?, ?)', args: [email || 'system', text] });
+}
+
+// Wrap async route handlers so errors reach the error handler.
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- auth ----------
+
+app.post('/api/register', wrap(async (req, res) => {
+  const email = normEmail(req.body.email);
+  const name = String(req.body.name || '').trim();
+  const password = String(req.body.password || '');
+  if (!email || !name || password.length < 8) return res.status(400).json({ error: 'Name, email and a password of at least 8 characters are required.' });
+  const hash = await bcrypt.hash(password, 12);
+  try {
+    await db.execute({ sql: 'INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)', args: [email, name, hash] });
+  } catch { return res.status(409).json({ error: 'An account with this email already exists.' }); }
+  await sendMail(ADMIN_EMAIL, 'New registration awaiting approval', `${name} (${email}) has registered.`);
+  res.status(201).json({ message: 'Registered. An administrator must approve your account before you can log in.' });
+}));
+
+app.post('/api/login', wrap(async (req, res) => {
+  const email = normEmail(req.body.email);
+  const r = await db.execute({ sql: 'SELECT * FROM users WHERE email = ?', args: [email] });
+  const u = r.rows[0];
+  if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.password_hash))) {
+    return res.status(401).json({ error: 'Wrong email or password.' });
+  }
+  if (u.status !== 'approved') return res.status(403).json({ error: 'Your account is waiting for approval.' });
+  const token = jwt.sign({ uid: u.id }, JWT_SECRET, { expiresIn: '7d' });
+  res.cookie('token', token, { httpOnly: true, sameSite: 'lax', secure: IS_PROD, maxAge: 7 * 86400000 });
+  res.json({ user: publicUser(u) });
+}));
+
+app.post('/api/logout', (req, res) => { res.clearCookie('token'); res.json({ ok: true }); });
+
+app.get('/api/me', wrap(async (req, res) => {
+  const u = await currentUser(req);
+  res.json({ user: u && u.status === 'approved' ? publicUser(u) : null });
+}));
+
+// ---------- circulars ----------
+
+async function circularWithActions(id) {
+  const c = (await db.execute({ sql: 'SELECT * FROM circulars WHERE id = ?', args: [id] })).rows[0];
+  if (!c) return null;
+  const acts = (await db.execute({ sql: 'SELECT * FROM actions WHERE circular_id = ? ORDER BY id', args: [id] })).rows;
+  return { ...shapeCircular(c), actions: acts.map(shapeAction) };
+}
+
+function shapeCircular(c) {
+  return { id: Number(c.id), ref: c.ref, regulator: c.regulator, title: c.title, received: c.received, deadline: c.deadline,
+    summary: c.summary, assessed: !!c.assessed, signedBy: c.signed_by, signedAt: c.signed_at };
+}
+function shapeAction(a) {
+  return { id: Number(a.id), action: a.action, owner: a.owner, ownerEmail: a.owner_email, due: a.due, done: !!a.done };
+}
+
+app.get('/api/circulars', requireApproved, wrap(async (req, res) => {
+  const rows = (await db.execute('SELECT * FROM circulars ORDER BY deadline, id')).rows;
+  const acts = (await db.execute('SELECT circular_id, done FROM actions')).rows;
+  const out = rows.map(c => {
+    const mine = acts.filter(a => Number(a.circular_id) === Number(c.id));
+    return { ...shapeCircular(c), openActions: mine.filter(a => !a.done).length, totalActions: mine.length };
+  });
+  res.json({ circulars: out });
+}));
+
+app.post('/api/circulars', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  if (!b.ref || !b.regulator || !b.title || !b.received) return res.status(400).json({ error: 'Reference, regulator, title and received date are required.' });
+  try {
+    await db.execute({ sql: 'INSERT INTO circulars (ref, regulator, title, received, deadline, summary) VALUES (?, ?, ?, ?, ?, ?)',
+      args: [b.ref, b.regulator, b.title, b.received, b.deadline || '', b.summary || ''] });
+  } catch { return res.status(409).json({ error: 'A circular with this reference already exists.' }); }
+  await audit(req.user.email, `Added circular ${b.ref}`);
+  res.status(201).json({ ok: true });
+}));
+
+app.get('/api/circulars/:id', requireApproved, wrap(async (req, res) => {
+  const c = await circularWithActions(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found.' });
+  res.json({ circular: c });
+}));
+
+app.patch('/api/circulars/:id', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  const cur = (await db.execute({ sql: 'SELECT * FROM circulars WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Not found.' });
+  const assessed = b.assessed === undefined ? cur.assessed : (b.assessed ? 1 : 0);
+  await db.execute({ sql: 'UPDATE circulars SET assessed = ?, deadline = ?, summary = ?, title = ? WHERE id = ?',
+    args: [assessed, b.deadline ?? cur.deadline, b.summary ?? cur.summary, b.title ?? cur.title, cur.id] });
+  await audit(req.user.email, `Updated circular ${cur.ref}`);
+  res.json({ ok: true });
+}));
+
+app.post('/api/circulars/:id/actions', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  if (!b.action || !b.owner || !b.due) return res.status(400).json({ error: 'Action, owner and due date are required.' });
+  const cur = (await db.execute({ sql: 'SELECT id, ref FROM circulars WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Not found.' });
+  await db.execute({ sql: 'INSERT INTO actions (circular_id, action, owner, owner_email, due) VALUES (?, ?, ?, ?, ?)',
+    args: [cur.id, b.action, b.owner, normEmail(b.ownerEmail), b.due] });
+  await audit(req.user.email, `Added action on ${cur.ref}: ${b.action}`);
+  res.status(201).json({ ok: true });
+}));
+
+app.patch('/api/actions/:id', requireApproved, wrap(async (req, res) => {
+  const a = (await db.execute({ sql: 'SELECT a.*, c.ref FROM actions a JOIN circulars c ON c.id = a.circular_id WHERE a.id = ?', args: [req.params.id] })).rows[0];
+  if (!a) return res.status(404).json({ error: 'Not found.' });
+  const done = req.body.done ? 1 : 0;
+  await db.execute({ sql: 'UPDATE actions SET done = ? WHERE id = ?', args: [done, a.id] });
+  await audit(req.user.email, `${done ? 'Completed' : 'Reopened'} action on ${a.ref}: ${a.action}`);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/actions/:id', requireApproved, wrap(async (req, res) => {
+  const a = (await db.execute({ sql: 'SELECT a.*, c.ref FROM actions a JOIN circulars c ON c.id = a.circular_id WHERE a.id = ?', args: [req.params.id] })).rows[0];
+  if (!a) return res.status(404).json({ error: 'Not found.' });
+  await db.execute({ sql: 'DELETE FROM actions WHERE id = ?', args: [a.id] });
+  await audit(req.user.email, `Removed action on ${a.ref}: ${a.action}`);
+  res.json({ ok: true });
+}));
+
+// Sign-off: only once the impact is assessed and every action is done.
+app.post('/api/circulars/:id/signoff', requireApproved, wrap(async (req, res) => {
+  const c = await circularWithActions(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found.' });
+  if (!c.assessed) return res.status(400).json({ error: 'Mark the impact as assessed first.' });
+  if (c.actions.some(a => !a.done)) return res.status(400).json({ error: 'Every action must be done first.' });
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Name and role are required.' });
+  await db.execute({ sql: 'UPDATE circulars SET signed_by = ?, signed_at = ? WHERE id = ?', args: [name, today(), c.id] });
+  await audit(req.user.email, `Signed off ${c.ref} by ${name}`);
+  res.json({ ok: true });
+}));
+
+// Evidence text for one circular, for copying into a document store.
+app.get('/api/circulars/:id/evidence', requireApproved, wrap(async (req, res) => {
+  const c = await circularWithActions(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found.' });
+  const logs = (await db.execute({ sql: 'SELECT * FROM audit_log WHERE text LIKE ? ORDER BY id', args: [`%${c.ref}%`] })).rows;
+  const lines = [`REGULATORY CHANGE EVIDENCE - ${c.ref}`, `Regulator: ${c.regulator}`, `Title: ${c.title}`,
+    `Received: ${c.received}   Deadline: ${c.deadline || 'not set'}`, `Summary: ${c.summary}`, `Impact assessed: ${c.assessed ? 'Yes' : 'No'}`, '', 'Actions:'];
+  if (!c.actions.length) lines.push('  (none)');
+  c.actions.forEach(a => lines.push(`  - ${a.action} | owner: ${a.owner} | due: ${a.due} | ${a.done ? 'done' : 'OPEN'}`));
+  lines.push('', `Sign-off: ${c.signedBy ? `${c.signedBy} on ${c.signedAt}` : 'NOT SIGNED OFF'}`, '', 'Audit entries:');
+  if (!logs.length) lines.push('  (none)');
+  logs.forEach(l => lines.push(`  ${l.at} ${l.user_email}: ${l.text}`));
+  res.type('text/plain').send(lines.join('\n'));
+}));
+
+// ---------- reminders ----------
+
+// Overdue and upcoming items, for the dashboard.
+app.get('/api/reminders', requireApproved, wrap(async (req, res) => {
+  const soon = addDays(WINDOW_DAYS);
+  const now = today();
+  const circs = (await db.execute({ sql: "SELECT * FROM circulars WHERE signed_by = '' AND deadline <> '' AND deadline <= ? ORDER BY deadline", args: [soon] })).rows;
+  const acts = (await db.execute({ sql: 'SELECT a.*, c.ref FROM actions a JOIN circulars c ON c.id = a.circular_id WHERE a.done = 0 AND a.due <> \'\' AND a.due <= ? ORDER BY a.due', args: [soon] })).rows;
+  res.json({
+    today: now,
+    circulars: circs.map(c => ({ ...shapeCircular(c), overdue: c.deadline < now })),
+    actions: acts.map(a => ({ ...shapeAction(a), circularRef: a.ref, overdue: a.due < now }))
+  });
+}));
+
+// Scheduled job calls this once a day. Emails each owner of an open action that is
+// overdue or due within the window, at most once per day per action.
+app.post('/api/reminders/run', wrap(async (req, res) => {
+  if (!REMINDER_SECRET || req.get('x-reminder-secret') !== REMINDER_SECRET) return res.status(401).json({ error: 'Not allowed.' });
+  const soon = addDays(WINDOW_DAYS);
+  const now = today();
+  const acts = (await db.execute({ sql: "SELECT a.*, c.ref, c.title FROM actions a JOIN circulars c ON c.id = a.circular_id WHERE a.done = 0 AND a.due <> '' AND a.due <= ? AND a.last_reminded <> ? AND a.owner_email <> ''", args: [soon, now] })).rows;
+  let sent = 0;
+  for (const a of acts) {
+    const state = a.due < now ? 'OVERDUE' : `due ${a.due}`;
+    await sendMail(a.owner_email, `[${a.ref}] Action ${state}`,
+      `Hello ${a.owner},\n\nThis action is ${state}:\n${a.action}\n\nCircular: ${a.ref} - ${a.title}\n\nPlease update it in the regulatory tracker.`);
+    await db.execute({ sql: 'UPDATE actions SET last_reminded = ? WHERE id = ?', args: [now, a.id] });
+    sent++;
+  }
+  await audit('system', `Reminder run: ${sent} action reminder(s) sent`);
+  res.json({ sent });
+}));
+
+// ---------- admin ----------
+
+app.get('/api/admin/users', requireAdmin, wrap(async (req, res) => {
+  const rows = (await db.execute('SELECT id, email, name, role, status, created_at FROM users ORDER BY created_at DESC')).rows;
+  res.json({ users: rows.map(r => ({ id: Number(r.id), email: r.email, name: r.name, role: r.role, status: r.status, createdAt: r.created_at })) });
+}));
+
+app.post('/api/admin/users/:id', requireAdmin, wrap(async (req, res) => {
+  const status = req.body.status === 'approved' ? 'approved' : req.body.status === 'rejected' ? 'rejected' : null;
+  if (!status) return res.status(400).json({ error: 'Status must be approved or rejected.' });
+  const u = (await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!u) return res.status(404).json({ error: 'Not found.' });
+  await db.execute({ sql: 'UPDATE users SET status = ? WHERE id = ?', args: [status, u.id] });
+  await audit(req.user.email, `${status === 'approved' ? 'Approved' : 'Rejected'} user ${u.email}`);
+  if (status === 'approved') await sendMail(u.email, 'Your account is approved', 'You can now log in to the regulatory tracker.');
+  res.json({ ok: true });
+}));
+
+app.get('/api/admin/log', requireAdmin, wrap(async (req, res) => {
+  const rows = (await db.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 300')).rows;
+  res.json({ log: rows.map(r => ({ at: r.at, by: r.user_email, text: r.text })) });
+}));
+
+// ---------- startup ----------
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
+async function start() {
+  await initDb();
+  if (ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+    const hash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12);
+    await db.execute({
+      sql: `INSERT INTO users (email, name, password_hash, role, status) VALUES (?, 'Administrator', ?, 'admin', 'approved')
+            ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, role = 'admin', status = 'approved'`,
+      args: [ADMIN_EMAIL, hash]
+    });
+  }
+  app.listen(PORT, () => console.log(`regGap listening on port ${PORT}`));
+}
+
+start().catch(err => { console.error('Startup failed:', err); process.exit(1); });

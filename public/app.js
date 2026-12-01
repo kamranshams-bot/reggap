@@ -1,0 +1,197 @@
+(function () {
+  const app = document.getElementById('app');
+  const nav = document.getElementById('nav');
+  const adminTab = document.getElementById('adminTab');
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let me = null, view = 'dash', openId = null;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: 'same-origin'
+    });
+    const type = res.headers.get('content-type') || '';
+    const data = type.includes('json') ? await res.json() : await res.text();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  }
+
+  function notice(text, err) {
+    return '<div class="msg' + (err ? ' err' : '') + '">' + esc(text) + '</div>';
+  }
+
+  /* ---------- login ---------- */
+  function loginView(msg, isErr) {
+    nav.hidden = true;
+    app.innerHTML = '<div class="center card"><h2>Log in</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<form id="loginForm"><label>Email<input name="email" type="email" required></label>' +
+      '<label>Password<input name="password" type="password" required></label>' +
+      '<button class="primary">Log in</button></form>' +
+      '<p class="muted">No account? <a class="link" id="showReg">Register</a></p></div>';
+    document.getElementById('loginForm').onsubmit = async e => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target));
+      try { const r = await api('/api/login', { method: 'POST', body: d }); me = r.user; start(); }
+      catch (err) { loginView(err.message, true); }
+    };
+    document.getElementById('showReg').onclick = () => registerView();
+  }
+
+  function registerView(msg, isErr) {
+    app.innerHTML = '<div class="center card"><h2>Register</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<form id="regForm"><label>Name<input name="name" required></label>' +
+      '<label>Email<input name="email" type="email" required></label>' +
+      '<label>Password (8+ characters)<input name="password" type="password" minlength="8" required></label>' +
+      '<button class="primary">Register</button></form>' +
+      '<p class="muted">An administrator approves each account before you can log in.</p>' +
+      '<p><a class="link" id="showLogin">Back to log in</a></p></div>';
+    document.getElementById('regForm').onsubmit = async e => {
+      e.preventDefault();
+      try { const r = await api('/api/register', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); loginView(r.message); }
+      catch (err) { registerView(err.message, true); }
+    };
+    document.getElementById('showLogin').onclick = () => loginView();
+  }
+
+  /* ---------- dashboard ---------- */
+  async function dashboard() {
+    const r = await api('/api/reminders');
+    const circ = r.circulars.map(c => '<tr><td>' + esc(c.ref) + '</td><td>' + esc(c.title) + '</td><td>' +
+      esc(c.deadline) + (c.overdue ? ' <span class="over">overdue</span>' : '') + '</td></tr>').join('');
+    const acts = r.actions.map(a => '<tr><td>' + esc(a.circularRef) + '</td><td>' + esc(a.action) + '</td><td>' + esc(a.owner) +
+      '</td><td>' + esc(a.due) + (a.overdue ? ' <span class="over">overdue</span>' : '') + '</td></tr>').join('');
+    return '<div class="card"><h2>Deadlines within the reminder window</h2>' +
+      '<h3>Circulars without sign-off</h3><table><tr><th>Ref</th><th>Title</th><th>Deadline</th></tr>' +
+      (circ || '<tr><td colspan=3 class="muted">Nothing due.</td></tr>') + '</table>' +
+      '<h3>Open actions</h3><table><tr><th>Circular</th><th>Action</th><th>Owner</th><th>Due</th></tr>' +
+      (acts || '<tr><td colspan=4 class="muted">Nothing due.</td></tr>') + '</table></div>';
+  }
+
+  /* ---------- circulars ---------- */
+  async function circularList(msg, isErr) {
+    const r = await api('/api/circulars');
+    const rows = r.circulars.map(c => '<tr><td><a class="link" data-open="' + c.id + '">' + esc(c.ref) + '</a></td><td>' +
+      esc(c.regulator) + '</td><td>' + esc(c.title) + '</td><td>' + esc(c.deadline || 'not set') + '</td><td>' +
+      (c.signedBy ? '<span class="pill ok">Signed off</span>' : c.openActions + ' open action(s)') + '</td></tr>').join('');
+    return '<div class="card"><h2>Add a circular</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<form id="addCirc"><div class="row"><label>Reference<input name="ref" required></label>' +
+      '<label>Regulator<input name="regulator" required></label>' +
+      '<label>Received<input type="date" name="received" required></label>' +
+      '<label>Deadline<input type="date" name="deadline"></label></div>' +
+      '<label>Title<input name="title" required></label>' +
+      '<label>Summary<textarea name="summary"></textarea></label>' +
+      '<button class="primary">Add circular</button></form></div>' +
+      '<div class="card"><table><tr><th>Ref</th><th>Regulator</th><th>Title</th><th>Deadline</th><th>Status</th></tr>' +
+      (rows || '<tr><td colspan=5 class="muted">No circulars yet.</td></tr>') + '</table></div>';
+  }
+
+  async function circularDetail(id, msg, isErr) {
+    const { circular: c } = await api('/api/circulars/' + id);
+    const acts = c.actions.map(a => '<tr><td>' + esc(a.action) + '</td><td>' + esc(a.owner) + '<br><span class="muted">' +
+      esc(a.ownerEmail) + '</span></td><td>' + esc(a.due) + '</td><td><input type="checkbox" data-done="' + a.id + '" ' +
+      (a.done ? 'checked' : '') + ' style="width:auto"> ' + (a.done ? 'Done' : 'Open') + '</td>' +
+      '<td><button class="danger" data-rmact="' + a.id + '">Remove</button></td></tr>').join('');
+    const canSign = c.assessed && c.actions.every(a => a.done);
+    return '<a class="link" data-back="1">&larr; All circulars</a>' +
+      '<div class="card"><h2>' + esc(c.ref) + ' - ' + esc(c.title) + '</h2>' +
+      '<p class="muted">' + esc(c.regulator) + ' · received ' + esc(c.received) + ' · deadline ' + esc(c.deadline || 'not set') + '</p>' +
+      '<p>' + esc(c.summary) + '</p>' +
+      '<label><input type="checkbox" id="assessed" ' + (c.assessed ? 'checked' : '') + ' style="width:auto"> Impact assessed</label>' +
+      '<label>Deadline<input type="date" id="deadline" value="' + esc(c.deadline) + '"></label></div>' +
+      '<div class="card"><h2>Actions</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<table><tr><th>Action</th><th>Owner</th><th>Due</th><th>Done</th><th></th></tr>' +
+      (acts || '<tr><td colspan=5 class="muted">No actions yet.</td></tr>') + '</table>' +
+      '<h3>Add action</h3><form id="addAct"><div class="row"><label>Owner name<input name="owner" required></label>' +
+      '<label>Owner email (for reminders)<input name="ownerEmail" type="email"></label>' +
+      '<label>Due<input type="date" name="due" required></label></div>' +
+      '<label>Action<input name="action" required></label><button class="primary">Add action</button></form></div>' +
+      '<div class="card"><h2>Sign-off</h2>' +
+      (c.signedBy ? '<p>Signed off by <b>' + esc(c.signedBy) + '</b> on ' + esc(c.signedAt) + '.</p>' :
+        (canSign ? '<form id="signoff" class="row"><label>Name and role<input name="name" required></label>' +
+          '<button class="primary" style="align-self:end">Sign off</button></form>' :
+          '<p class="muted">Sign-off opens once the impact is assessed and every action is done.</p>')) +
+      '<h3>Evidence</h3><button class="ghost" data-evidence="' + c.id + '">Generate evidence text</button><div id="evidence"></div></div>';
+  }
+
+  /* ---------- admin ---------- */
+  async function adminView() {
+    const [u, l] = await Promise.all([api('/api/admin/users'), api('/api/admin/log')]);
+    const users = u.users.map(x => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.email) + '</td><td>' + esc(x.status) +
+      '</td><td>' + (x.status === 'approved' ? '' : '<button class="ghost" data-approve="' + x.id + '">Approve</button> ') +
+      (x.role === 'admin' ? '' : '<button class="danger" data-reject="' + x.id + '">Reject</button>') + '</td></tr>').join('');
+    const log = l.log.slice(0, 100).map(x => '<tr><td>' + esc(x.at) + '</td><td>' + esc(x.by) + '</td><td>' + esc(x.text) + '</td></tr>').join('');
+    return '<div class="card"><h2>Accounts</h2><table><tr><th>Name</th><th>Email</th><th>Status</th><th></th></tr>' + users + '</table></div>' +
+      '<div class="card"><h2>Audit log</h2><table><tr><th>When (UTC)</th><th>By</th><th>Event</th></tr>' + log + '</table></div>';
+  }
+
+  /* ---------- rendering and events ---------- */
+  async function render(msg, isErr) {
+    nav.hidden = false;
+    adminTab.hidden = me.role !== 'admin';
+    document.querySelectorAll('nav button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === view));
+    try {
+      let html;
+      if (view === 'dash') html = await dashboard();
+      else if (view === 'circ' && openId) html = await circularDetail(openId, msg, isErr);
+      else if (view === 'circ') html = await circularList(msg, isErr);
+      else html = await adminView();
+      app.innerHTML = html;
+    } catch (err) {
+      app.innerHTML = notice(err.message, true);
+    }
+  }
+
+  function start() { view = 'dash'; openId = null; render(); }
+
+  nav.addEventListener('click', e => {
+    if (e.target.id === 'logout') { api('/api/logout', { method: 'POST' }).then(() => { me = null; loginView('Logged out.'); }); return; }
+    if (e.target.dataset.v) { view = e.target.dataset.v; openId = null; render(); }
+  });
+
+  app.addEventListener('click', async e => {
+    const t = e.target;
+    try {
+      if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
+      if (t.dataset.back) { openId = null; return render(); }
+      if (t.dataset.rmact) { await api('/api/actions/' + t.dataset.rmact, { method: 'DELETE' }); return render('Action removed.'); }
+      if (t.dataset.approve) { await api('/api/admin/users/' + t.dataset.approve, { method: 'POST', body: { status: 'approved' } }); return render(); }
+      if (t.dataset.reject) { await api('/api/admin/users/' + t.dataset.reject, { method: 'POST', body: { status: 'rejected' } }); return render(); }
+      if (t.dataset.evidence) {
+        const txt = await api('/api/circulars/' + t.dataset.evidence + '/evidence');
+        document.getElementById('evidence').innerHTML = '<pre>' + esc(txt) + '</pre>';
+      }
+    } catch (err) { render(err.message, true); }
+  });
+
+  app.addEventListener('change', async e => {
+    const t = e.target;
+    try {
+      if (t.dataset.done) { await api('/api/actions/' + t.dataset.done, { method: 'PATCH', body: { done: t.checked } }); return render('Action updated.'); }
+      if (t.id === 'assessed') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { assessed: t.checked } }); return render('Saved.'); }
+      if (t.id === 'deadline') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { deadline: t.value } }); return render('Deadline saved.'); }
+    } catch (err) { render(err.message, true); }
+  });
+
+  app.addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target;
+    const d = Object.fromEntries(new FormData(f));
+    try {
+      if (f.id === 'addCirc') { await api('/api/circulars', { method: 'POST', body: d }); return circularListAfter('Circular added.'); }
+      if (f.id === 'addAct') { await api('/api/circulars/' + openId + '/actions', { method: 'POST', body: d }); return render('Action added.'); }
+      if (f.id === 'signoff') { await api('/api/circulars/' + openId + '/signoff', { method: 'POST', body: d }); return render('Signed off.'); }
+    } catch (err) { render(err.message, true); }
+  });
+
+  function circularListAfter(msg) { view = 'circ'; openId = null; render(msg); }
+
+  /* ---------- boot ---------- */
+  (async function boot() {
+    try {
+      const r = await api('/api/me');
+      if (r.user) { me = r.user; start(); } else loginView();
+    } catch (err) { loginView(err.message, true); }
+  })();
+})();
