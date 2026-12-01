@@ -139,6 +139,46 @@
       '<div class="card"><h2>Audit log</h2><table><tr><th>When (UTC)</th><th>By</th><th>Event</th></tr>' + log + '</table></div>';
   }
 
+  /* ---------- bank policies ---------- */
+  async function policyList(msg, isErr) {
+    const { policies } = await api('/api/policies');
+    const rows = policies.map(p => '<tr><td><a class="link" data-popen="' + p.id + '">' + esc(p.name) + '</a></td><td>' +
+      esc(p.owner) + '</td><td>' + esc(p.version) + '</td><td>' + esc(p.approved || 'not set') + '</td><td>' +
+      esc(p.reviewDue || 'not set') + '</td><td>' + p.files + ' PDF(s)</td></tr>').join('');
+    return '<div class="card"><h2>Add a bank policy</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<label>Policy PDF (fills the fields below from the document)<input type="file" id="polAddPdf" accept="application/pdf"></label>' +
+      '<div id="polProgress" style="display:none"></div><div id="polStatus" class="muted" style="margin-bottom:8px"></div>' +
+      '<form id="addPol"><div class="row"><label>Policy name<input name="name" required></label>' +
+      '<label>Owner<input name="owner" placeholder="e.g. MLRO"></label></div>' +
+      '<div class="row"><label>Version<input name="version"></label>' +
+      '<label>Approved<input type="date" name="approved"></label>' +
+      '<label>Next review due<input type="date" name="reviewDue"></label></div>' +
+      '<label>Summary<textarea name="summary"></textarea></label>' +
+      '<button class="primary">Add policy</button></form></div>' +
+      '<div class="card"><table><tr><th>Policy</th><th>Owner</th><th>Version</th><th>Approved</th><th>Next review</th><th>Documents</th></tr>' +
+      (rows || '<tr><td colspan=6 class="muted">No policies yet.</td></tr>') + '</table></div>';
+  }
+
+  async function policyDetail(id, msg, isErr) {
+    const { policy: p } = await api('/api/policies/' + id);
+    const files = p.files.map(f => '<h3>' + esc(f.filename) + '</h3><iframe title="' + esc(f.filename) + '" src="/api/policy-files/' + f.id +
+      '" style="width:100%;height:640px;border:1px solid #e5e7eb;border-radius:8px"></iframe>' +
+      '<p><a class="link" href="/api/policy-files/' + f.id + '" target="_blank">Open in a new tab</a> · ' +
+      '<button class="ghost" data-ptext="' + f.id + '">View extracted text</button></p>').join('');
+    return '<a class="link" data-pback="1">&larr; All policies</a>' +
+      '<div class="card"><h2>' + esc(p.name) + '</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<form id="polDetailForm"><div class="row"><label>Owner<input name="owner" value="' + esc(p.owner) + '"></label>' +
+      '<label>Version<input name="version" value="' + esc(p.version) + '"></label>' +
+      '<label>Approved<input type="date" name="approved" value="' + esc(p.approved) + '"></label>' +
+      '<label>Next review due<input type="date" name="reviewDue" value="' + esc(p.reviewDue) + '"></label></div>' +
+      '<label>Summary<textarea name="summary">' + esc(p.summary) + '</textarea></label>' +
+      '<button class="primary">Save details</button></form></div>' +
+      '<div class="card"><h2>Documents</h2><p class="muted">Upload the policy PDF. Its text is extracted for the gap analysis.</p>' +
+      '<label>Upload PDF<input type="file" id="polUpload" accept="application/pdf"></label>' +
+      '<div id="polProgress" style="display:none"></div>' +
+      (files || '<p class="muted">No documents yet.</p>') + '<div id="polText"></div></div>';
+  }
+
   /* ---------- rendering and events ---------- */
   async function render(msg, isErr) {
     nav.hidden = false;
@@ -149,6 +189,8 @@
       if (view === 'dash') html = await dashboard();
       else if (view === 'circ' && openId) html = await circularDetail(openId, msg, isErr);
       else if (view === 'circ') html = await circularList(msg, isErr);
+      else if (view === 'pol' && openId) html = await policyDetail(openId, msg, isErr);
+      else if (view === 'pol') html = await policyList(msg, isErr);
       else html = await adminView();
       app.innerHTML = html;
     } catch (err) {
@@ -168,6 +210,13 @@
     try {
       if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
       if (t.dataset.back) { openId = null; return render(); }
+      if (t.dataset.popen) { view = 'pol'; openId = t.dataset.popen; return render(); }
+      if (t.dataset.pback) { openId = null; return render(); }
+      if (t.dataset.ptext) {
+        const { text } = await api('/api/policy-files/' + t.dataset.ptext + '/text');
+        document.getElementById('polText').innerHTML = '<pre>' + esc(text || 'No text could be extracted from this PDF (it may be a scanned image).') + '</pre>';
+        return;
+      }
       if (t.dataset.rmact) { await api('/api/actions/' + t.dataset.rmact, { method: 'DELETE' }); return render('Action removed.'); }
       if (t.dataset.approve) { await api('/api/admin/users/' + t.dataset.approve, { method: 'POST', body: { status: 'approved' } }); return render(); }
       if (t.dataset.reject) { await api('/api/admin/users/' + t.dataset.reject, { method: 'POST', body: { status: 'rejected' } }); return render(); }
@@ -243,6 +292,45 @@
         }
         return;
       }
+      if (t.id === 'polAddPdf') {
+        const file = t.files[0];
+        if (!file) return;
+        window.__pendingPol = file;
+        setStatus('polStatus', '');
+        try {
+          setProgress('polProgress', 'Uploading ' + file.name, 0);
+          const { ok, body } = await xhrUpload('/api/policies/extract', file, { 'Content-Type': 'application/pdf' }, p => setProgress('polProgress', 'Uploading ' + file.name, p));
+          if (!ok) throw new Error(body.error || 'Could not read the PDF.');
+          setProgress('polProgress', 'Reading the PDF text', null);
+          const form = document.getElementById('addPol');
+          for (const [k, v] of Object.entries(body.fields)) {
+            const input = form.elements[k];
+            if (input && v && !input.value) input.value = v;
+          }
+          hideProgress('polProgress');
+          setStatus('polStatus', body.chars ? 'Fields filled from the PDF. Check them, then click Add policy; the PDF is attached when it is saved.' : 'No text could be read from this PDF, so fill the fields yourself. The PDF will still be attached when you save.');
+        } catch (err) {
+          hideProgress('polProgress');
+          setStatus('polStatus', err.message, true);
+        }
+        return;
+      }
+      if (t.id === 'polUpload') {
+        const file = t.files[0];
+        if (!file) return;
+        try {
+          setProgress('polProgress', 'Uploading ' + file.name, 0);
+          const { ok, body } = await xhrUpload('/api/policies/' + openId + '/pdf', file,
+            { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, p => setProgress('polProgress', 'Uploading ' + file.name, p));
+          if (!ok) throw new Error(body.error || 'Upload failed.');
+          setProgress('polProgress', 'Reading the PDF text', null);
+          hideProgress('polProgress');
+          return render(body.chars ? 'PDF attached and text extracted (' + body.chars + ' characters).' : 'PDF attached, but no text could be extracted.');
+        } catch (err) {
+          hideProgress('polProgress');
+          return render(err.message, true);
+        }
+      }
       if (t.id === 'pdfUpload') {
         const file = t.files[0];
         if (!file) return;
@@ -293,6 +381,29 @@
           return;
         }
       }
+      if (f.id === 'addPol') {
+        const file = window.__pendingPol;
+        setStatus('polStatus', '');
+        try {
+          setProgress('polProgress', 'Saving policy', null);
+          const created = await api('/api/policies', { method: 'POST', body: d });
+          if (file) {
+            setProgress('polProgress', 'Attaching ' + file.name, 0);
+            const up = await xhrUpload('/api/policies/' + created.id + '/pdf', file,
+              { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, p => setProgress('polProgress', 'Attaching ' + file.name, p));
+            if (!up.ok) throw new Error(up.body.error || 'The policy was saved, but the PDF could not be attached.');
+          }
+          window.__pendingPol = null;
+          hideProgress('polProgress');
+          view = 'pol'; openId = created.id;
+          return render('Policy added.');
+        } catch (err) {
+          hideProgress('polProgress');
+          setStatus('polStatus', err.message, true);
+          return;
+        }
+      }
+      if (f.id === 'polDetailForm') { await api('/api/policies/' + openId, { method: 'PATCH', body: d }); return render('Details saved.'); }
       if (f.id === 'addAct') { await api('/api/circulars/' + openId + '/actions', { method: 'POST', body: d }); return render('Action added.'); }
       if (f.id === 'signoff') { await api('/api/circulars/' + openId + '/signoff', { method: 'POST', body: d }); return render('Signed off.'); }
     } catch (err) { render(err.message, true); }

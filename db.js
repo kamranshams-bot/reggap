@@ -55,6 +55,24 @@ export async function initDb() {
         extracted_text TEXT NOT NULL DEFAULT '',
         uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
+      `CREATE TABLE IF NOT EXISTS policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        owner TEXT NOT NULL DEFAULT '',
+        version TEXT NOT NULL DEFAULT '',
+        approved TEXT NOT NULL DEFAULT '',
+        review_due TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS policy_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        policy_id INTEGER NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        data BLOB NOT NULL,
+        extracted_text TEXT NOT NULL DEFAULT '',
+        uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
       `CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_email TEXT NOT NULL,

@@ -322,6 +322,86 @@ app.get('/api/files/:fileId/text', requireApproved, wrap(async (req, res) => {
   res.json({ text: f.extracted_text });
 }));
 
+// ---- Bank policies ----
+function extractPolicyFields(text) {
+  const out = { name: '', version: '', approved: '', summary: '' };
+  const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean).slice(0, 15);
+  out.name = (lines.find(l => l.length > 5 && l.length < 120 && /(Policy|Framework|Procedure|Standard|Manual)\b/i.test(l)) || '').trim();
+  const ver = text.match(/Version\s*:?\s*([\d]+(?:\.[\d]+)*)/i);
+  if (ver) out.version = ver[1];
+  const dated = text.match(new RegExp('(?:approved|effective|dated|issued)[^\\n.]{0,40}?' + DATE_RE.source, 'i'));
+  if (dated) out.approved = isoFromText(dated[1], dated[2], dated[3]);
+  out.summary = text.slice(0, 600).replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+app.get('/api/policies', requireApproved, wrap(async (req, res) => {
+  const r = await db.execute(`SELECT p.*, (SELECT COUNT(*) FROM policy_files f WHERE f.policy_id = p.id) AS files
+    FROM policies p ORDER BY p.name`);
+  res.json({ policies: r.rows.map(p => ({ id: Number(p.id), name: p.name, owner: p.owner, version: p.version,
+    approved: p.approved, reviewDue: p.review_due, files: Number(p.files) })) });
+}));
+
+app.post('/api/policies', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  if (!b.name) return res.status(400).json({ error: 'Policy name is required.' });
+  const r = await db.execute({ sql: 'INSERT INTO policies (name, owner, version, approved, review_due, summary) VALUES (?, ?, ?, ?, ?, ?)',
+    args: [b.name, b.owner || '', b.version || '', b.approved || '', b.reviewDue || '', b.summary || ''] });
+  await audit(req.user.email, `Added policy ${b.name}`);
+  res.status(201).json({ ok: true, id: Number(r.lastInsertRowid) });
+}));
+
+app.get('/api/policies/:id', requireApproved, wrap(async (req, res) => {
+  const p = (await db.execute({ sql: 'SELECT * FROM policies WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  const files = await db.execute({ sql: 'SELECT id, filename, length(extracted_text) AS chars, uploaded_at FROM policy_files WHERE policy_id = ? ORDER BY id', args: [p.id] });
+  res.json({ policy: { id: Number(p.id), name: p.name, owner: p.owner, version: p.version, approved: p.approved, reviewDue: p.review_due, summary: p.summary,
+    files: files.rows.map(f => ({ id: Number(f.id), filename: f.filename, chars: Number(f.chars), uploadedAt: f.uploaded_at })) } });
+}));
+
+app.patch('/api/policies/:id', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  const cur = (await db.execute({ sql: 'SELECT * FROM policies WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Not found.' });
+  await db.execute({ sql: 'UPDATE policies SET owner = ?, version = ?, approved = ?, review_due = ?, summary = ? WHERE id = ?',
+    args: [b.owner ?? cur.owner, b.version ?? cur.version, b.approved ?? cur.approved, b.reviewDue ?? cur.review_due, b.summary ?? cur.summary, cur.id] });
+  await audit(req.user.email, `Updated policy ${cur.name}`);
+  res.json({ ok: true });
+}));
+
+app.post('/api/policies/extract', requireApproved, express.raw({ type: 'application/pdf', limit: '25mb' }), wrap(async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'Please upload a PDF file.' });
+  let text = '';
+  try { text = await extractPdfText(req.body); } catch { text = ''; }
+  res.json({ chars: text.length, fields: extractPolicyFields(text) });
+}));
+
+app.post('/api/policies/:id/pdf', requireApproved, express.raw({ type: 'application/pdf', limit: '25mb' }), wrap(async (req, res) => {
+  const p = (await db.execute({ sql: 'SELECT * FROM policies WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'Please upload a PDF file.' });
+  const filename = String(decodeURIComponent(req.get('x-filename') || 'policy.pdf')).replace(/[^\w .()-]/g, '_').slice(0, 200);
+  let text = '';
+  try { text = await extractPdfText(req.body); } catch { text = ''; }
+  const r = await db.execute({ sql: 'INSERT INTO policy_files (policy_id, filename, data, extracted_text) VALUES (?, ?, ?, ?)', args: [p.id, filename, req.body, text] });
+  await audit(req.user.email, `Attached PDF ${filename} to policy ${p.name}`);
+  res.status(201).json({ ok: true, id: Number(r.lastInsertRowid), chars: text.length });
+}));
+
+app.get('/api/policy-files/:fileId', requireApproved, wrap(async (req, res) => {
+  const f = (await db.execute({ sql: 'SELECT filename, data FROM policy_files WHERE id = ?', args: [req.params.fileId] })).rows[0];
+  if (!f) return res.status(404).json({ error: 'Not found.' });
+  res.set('Content-Type', 'application/pdf');
+  res.set('Content-Disposition', 'inline; filename="' + f.filename + '"');
+  res.send(Buffer.from(f.data));
+}));
+
+app.get('/api/policy-files/:fileId/text', requireApproved, wrap(async (req, res) => {
+  const f = (await db.execute({ sql: 'SELECT extracted_text FROM policy_files WHERE id = ?', args: [req.params.fileId] })).rows[0];
+  if (!f) return res.status(404).json({ error: 'Not found.' });
+  res.json({ text: f.extracted_text });
+}));
+
 app.get('/api/reminders', requireApproved, wrap(async (req, res) => {
   const soon = addDays(WINDOW_DAYS);
   const now = today();
