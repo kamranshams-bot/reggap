@@ -77,6 +77,7 @@
       (c.signedBy ? '<span class="pill ok">Signed off</span>' : c.openActions + ' open action(s)') + '</td></tr>').join('');
     return '<div class="card"><h2>Add a circular</h2>' + (msg ? notice(msg, isErr) : '') +
       '<label>Circular PDF (fills the fields below from the document)<input type="file" id="addPdf" accept="application/pdf"></label>' +
+      '<div id="progressBox" style="display:none"></div><div id="addStatus" class="muted" style="margin-bottom:8px"></div>' +
       '<form id="addCirc"><div class="row"><label>Reference<input name="ref" required></label>' +
       '<label>Regulator<input name="regulator" required></label>' +
       '<label>Received<input type="date" name="received" required></label>' +
@@ -100,6 +101,7 @@
       '</a></td><td>' + f.chars + ' characters extracted</td><td><button class="ghost" data-text="' + f.id + '">View extracted text</button></td></tr>').join('');
     const docs = '<div class="card"><h2>Documents</h2><p class="muted">Upload the circular PDF. Its text is extracted so it can be searched and used for the gap analysis.</p>' +
       '<label>Upload PDF<input type="file" id="pdfUpload" accept="application/pdf"></label>' +
+      '<div id="progressBox" style="display:none"></div>' +
       '<table><tr><th>File</th><th>Text</th><th></th></tr>' + (fileRows || '<tr><td colspan=3 class="muted">No documents yet.</td></tr>') + '</table>' +
       '<div id="pdfText"></div></div>';
     return '<a class="link" data-back="1">&larr; All circulars</a>' +
@@ -177,6 +179,40 @@
     } catch (err) { render(err.message, true); }
   });
 
+  /* ---------- upload helpers ---------- */
+  function xhrUpload(url, file, headers, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      xhr.onload = () => {
+        let body = {};
+        try { body = JSON.parse(xhr.responseText); } catch (err) { body = {}; }
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, body });
+      };
+      xhr.onerror = () => reject(new Error('Upload failed. Check your connection and try again.'));
+      xhr.send(file);
+    });
+  }
+  function setProgress(id, label, pct) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const width = pct == null ? 100 : Math.round(pct * 100);
+    box.style.display = 'block';
+    box.innerHTML = '<div class="muted" style="margin-bottom:4px">' + esc(label) + ' ' + (pct == null ? '' : width + '%') + '</div>' +
+      '<div style="background:#e5e7eb;border-radius:6px;height:10px;overflow:hidden"><div style="height:10px;width:' + width +
+      '%;background:#2563eb;transition:width .2s;' + (pct == null ? 'opacity:.5' : '') + '"></div></div>';
+  }
+  function hideProgress(id) {
+    const box = document.getElementById(id);
+    if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+  }
+  function setStatus(id, text, isErr) {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = text; el.style.color = isErr ? '#b91c1c' : ''; }
+  }
+
   app.addEventListener('change', async e => {
     const t = e.target;
     try {
@@ -184,28 +220,44 @@
       if (t.id === 'addPdf') {
         const file = t.files[0];
         if (!file) return;
-        const res = await fetch('/api/circulars/extract', { method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/pdf' }, body: file });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || 'Could not read the PDF.');
         window.__pendingPdf = file;
-        const form = document.getElementById('addCirc');
-        for (const [k, v] of Object.entries(body.fields)) {
-          const input = form.elements[k];
-          if (input && v && !input.value) input.value = v;
+        setStatus('addStatus', '');
+        try {
+          setProgress('progressBox', 'Uploading ' + file.name, 0);
+          const { ok, body } = await xhrUpload('/api/circulars/extract', file, { 'Content-Type': 'application/pdf' }, p => setProgress('progressBox', 'Uploading ' + file.name, p));
+          if (!ok) throw new Error(body.error || 'Could not read the PDF.');
+          setProgress('progressBox', 'Reading the PDF text', null);
+          const form = document.getElementById('addCirc');
+          for (const [k, v] of Object.entries(body.fields)) {
+            const input = form.elements[k];
+            if (input && v && !input.value) input.value = v;
+          }
+          hideProgress('progressBox');
+          setStatus('addStatus', body.chars ? 'Fields filled from the PDF. Check them, then click Add circular; the PDF is attached when it is saved.' : 'No text could be read from this PDF, so fill the fields yourself. The PDF will still be attached when you save.');
+        } catch (err) {
+          hideProgress('progressBox');
+          setStatus('addStatus', err.message, true);
         }
-        return render(body.chars ? 'Fields filled from the PDF. Check them, then click Add circular; the PDF is attached when it is saved.' : 'No text could be read from this PDF, so fill the fields yourself. The PDF will still be attached when you save.');
+        return;
       }
       if (t.id === 'pdfUpload') {
         const file = t.files[0];
         if (!file) return;
-        const res = await fetch('/api/circulars/' + openId + '/pdf', { method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, body: file });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || 'Upload failed.');
-        const sg = body.suggestions;
-        const hint = (sg.ref ? ' Detected reference: ' + sg.ref + '.' : '') + (sg.effective ? ' Detected effective date: ' + sg.effective + '.' : '');
-        return render((body.chars ? 'PDF attached and text extracted (' + body.chars + ' characters).' : 'PDF attached, but no text could be extracted.') + hint);
+        try {
+          setProgress('progressBox', 'Uploading ' + file.name, 0);
+          const { ok, body } = await xhrUpload('/api/circulars/' + openId + '/pdf', file,
+            { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, p => setProgress('progressBox', 'Uploading ' + file.name, p));
+          if (!ok) throw new Error(body.error || 'Upload failed.');
+          setProgress('progressBox', 'Reading the PDF text', null);
+          const sg = body.suggestions || {};
+          const hint = (sg.ref ? ' Detected reference: ' + sg.ref + '.' : '') + (sg.effective ? ' Detected effective date: ' + sg.effective + '.' : '');
+          hideProgress('progressBox');
+          return render((body.chars ? 'PDF attached and text extracted (' + body.chars + ' characters).' : 'PDF attached, but no text could be extracted.') + hint);
+        } catch (err) {
+          hideProgress('progressBox');
+          setStatus('progressBox', err.message, true);
+          return render(err.message, true);
+        }
       }
       if (t.id === 'assessed') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { assessed: t.checked } }); return render('Saved.'); }
       if (t.id === 'deadline') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { deadline: t.value } }); return render('Deadline saved.'); }
@@ -218,15 +270,25 @@
     const d = Object.fromEntries(new FormData(f));
     try {
       if (f.id === 'addCirc') {
-        const created = await api('/api/circulars', { method: 'POST', body: d });
-        if (window.__pendingPdf && created.id) {
-          const file = window.__pendingPdf;
+        const file = window.__pendingPdf;
+        setStatus('addStatus', '');
+        try {
+          setProgress('progressBox', 'Saving circular', null);
+          const created = await api('/api/circulars', { method: 'POST', body: d });
+          if (file && created.id) {
+            setProgress('progressBox', 'Attaching ' + file.name, 0);
+            const up = await xhrUpload('/api/circulars/' + created.id + '/pdf', file,
+              { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, p => setProgress('progressBox', 'Attaching ' + file.name, p));
+            if (!up.ok) throw new Error(up.body.error || 'The circular was saved, but the PDF could not be attached.');
+          }
           window.__pendingPdf = null;
-          const up = await fetch('/api/circulars/' + created.id + '/pdf', { method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, body: file });
-          if (!up.ok) return circularListAfter('Circular added, but the PDF could not be attached.');
+          hideProgress('progressBox');
+          return circularListAfter('Circular added.');
+        } catch (err) {
+          hideProgress('progressBox');
+          setStatus('addStatus', err.message, true);
+          return;
         }
-        return circularListAfter('Circular added.');
       }
       if (f.id === 'addAct') { await api('/api/circulars/' + openId + '/actions', { method: 'POST', body: d }); return render('Action added.'); }
       if (f.id === 'signoff') { await api('/api/circulars/' + openId + '/signoff', { method: 'POST', body: d }); return render('Signed off.'); }
