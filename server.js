@@ -134,8 +134,9 @@ app.post('/api/circulars', requireApproved, wrap(async (req, res) => {
     await db.execute({ sql: 'INSERT INTO circulars (ref, regulator, title, received, deadline, summary) VALUES (?, ?, ?, ?, ?, ?)',
       args: [b.ref, b.regulator, b.title, b.received, b.deadline || '', b.summary || ''] });
   } catch { return res.status(409).json({ error: 'A circular with this reference already exists.' }); }
+  const created = (await db.execute({ sql: 'SELECT id FROM circulars WHERE ref = ?', args: [b.ref] })).rows[0];
   await audit(req.user.email, `Added circular ${b.ref}`);
-  res.status(201).json({ ok: true });
+  res.status(201).json({ ok: true, id: created ? Number(created.id) : null });
 }));
 
 app.get('/api/circulars/:id', requireApproved, wrap(async (req, res) => {
@@ -222,7 +223,7 @@ async function extractPdfText(buf) {
   const pages = [];
   for (let p = 1; p <= doc.numPages; p++) {
     const content = await (await doc.getPage(p)).getTextContent();
-    pages.push(content.items.map(i => i.str).join(' '));
+    pages.push(content.items.map(i => i.str + (i.hasEOL ? '\n' : ' ')).join(''));
   }
   return pages.join('\n\n').replace(/[ \t]+/g, ' ').trim();
 }
@@ -233,6 +234,39 @@ function suggestFromText(text) {
   const effective = (text.match(/(?:effective|came into effect|take effect|takes effect)[^.\n]{0,40}?(\d{1,2}\s+[A-Za-z]+\s+\d{4}|[A-Za-z]+\s+\d{1,2},?\s+\d{4})/i) || [])[1] || '';
   return { ref, effective };
 }
+
+const MONTHS = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 };
+function isoFromText(d, m, y) {
+  const mon = MONTHS[String(m).toLowerCase()];
+  if (!mon) return '';
+  return `${y}-${String(mon).padStart(2, '0')}-${String(Number(d)).padStart(2, '0')}`;
+}
+const DATE_RE = /(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i;
+
+// Fills blank form fields from the PDF text. Heuristic: the user checks the result before saving.
+function extractCircularFields(text) {
+  const out = { ref: '', title: '', received: '', deadline: '', summary: '' };
+  const num = text.match(/Circular\s*(?:No\.?)?\s*(\d+)\/(\d{4})/i);
+  if (num) out.ref = `CBUAE-CIRC-${num[1]}-${num[2]}`;
+  const ref2 = text.match(/CBUAE[-A-Z0-9\/]*\d{4}/);
+  if (!out.ref && ref2) out.ref = ref2[0];
+  const lines = text.split(/\n|\s{2,}/).map(l => l.trim()).filter(Boolean);
+  out.title = (lines.find(l => l.length > 12 && l.length < 160 && /(Regulation|Standard|Guidance|Framework|Resolution|Notice|Rules?)\b/i.test(l) && !/^(Central Bank|Circular)/i.test(l)) || '').replace(/\s*\(.*$/, '').trim();
+  const dated = text.match(new RegExp('(?:dated|issued|issue date|date of issue)[^\\n.]{0,40}?' + DATE_RE.source, 'i'));
+  if (dated) out.received = isoFromText(dated[1], dated[2], dated[3]);
+  if (!out.received) { const any = text.match(DATE_RE); if (any) out.received = isoFromText(any[1], any[2], any[3]); }
+  const eff = text.match(new RegExp('(?:effective|take effect|takes effect|come into effect|comes into effect|came into effect)[^\\n.]{0,40}?' + DATE_RE.source, 'i'));
+  if (eff) out.deadline = isoFromText(eff[1], eff[2], eff[3]);
+  out.summary = text.slice(0, 600).replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+app.post('/api/circulars/extract', requireApproved, express.raw({ type: 'application/pdf', limit: '25mb' }), wrap(async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'Please upload a PDF file.' });
+  let text = '';
+  try { text = await extractPdfText(req.body); } catch { text = ''; }
+  res.json({ chars: text.length, fields: extractCircularFields(text) });
+}));
 
 app.post('/api/circulars/:id/pdf', requireApproved, express.raw({ type: 'application/pdf', limit: '25mb' }), wrap(async (req, res) => {
   const cur = (await db.execute({ sql: 'SELECT * FROM circulars WHERE id = ?', args: [req.params.id] })).rows[0];

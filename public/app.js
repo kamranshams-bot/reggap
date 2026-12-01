@@ -76,6 +76,7 @@
       esc(c.regulator) + '</td><td>' + esc(c.title) + '</td><td>' + esc(c.deadline || 'not set') + '</td><td>' +
       (c.signedBy ? '<span class="pill ok">Signed off</span>' : c.openActions + ' open action(s)') + '</td></tr>').join('');
     return '<div class="card"><h2>Add a circular</h2>' + (msg ? notice(msg, isErr) : '') +
+      '<label>Circular PDF (fills the fields below from the document)<input type="file" id="addPdf" accept="application/pdf"></label>' +
       '<form id="addCirc"><div class="row"><label>Reference<input name="ref" required></label>' +
       '<label>Regulator<input name="regulator" required></label>' +
       '<label>Received<input type="date" name="received" required></label>' +
@@ -180,6 +181,21 @@
     const t = e.target;
     try {
       if (t.dataset.done) { await api('/api/actions/' + t.dataset.done, { method: 'PATCH', body: { done: t.checked } }); return render('Action updated.'); }
+      if (t.id === 'addPdf') {
+        const file = t.files[0];
+        if (!file) return;
+        const res = await fetch('/api/circulars/extract', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/pdf' }, body: file });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Could not read the PDF.');
+        window.__pendingPdf = file;
+        const form = document.getElementById('addCirc');
+        for (const [k, v] of Object.entries(body.fields)) {
+          const input = form.elements[k];
+          if (input && v && !input.value) input.value = v;
+        }
+        return render(body.chars ? 'Fields filled from the PDF. Check them, then click Add circular; the PDF is attached when it is saved.' : 'No text could be read from this PDF, so fill the fields yourself. The PDF will still be attached when you save.');
+      }
       if (t.id === 'pdfUpload') {
         const file = t.files[0];
         if (!file) return;
@@ -201,7 +217,17 @@
     const f = e.target;
     const d = Object.fromEntries(new FormData(f));
     try {
-      if (f.id === 'addCirc') { await api('/api/circulars', { method: 'POST', body: d }); return circularListAfter('Circular added.'); }
+      if (f.id === 'addCirc') {
+        const created = await api('/api/circulars', { method: 'POST', body: d });
+        if (window.__pendingPdf && created.id) {
+          const file = window.__pendingPdf;
+          window.__pendingPdf = null;
+          const up = await fetch('/api/circulars/' + created.id + '/pdf', { method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, body: file });
+          if (!up.ok) return circularListAfter('Circular added, but the PDF could not be attached.');
+        }
+        return circularListAfter('Circular added.');
+      }
       if (f.id === 'addAct') { await api('/api/circulars/' + openId + '/actions', { method: 'POST', body: d }); return render('Action added.'); }
       if (f.id === 'signoff') { await api('/api/circulars/' + openId + '/signoff', { method: 'POST', body: d }); return render('Signed off.'); }
     } catch (err) { render(err.message, true); }
