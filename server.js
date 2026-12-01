@@ -420,11 +420,75 @@ function gapSentences(t) {
 }
 function gapNumbers(x) { return (String(x).match(/\d+/g) || []); }
 
-function recommend(level, best, missing) {
-  const terms = missing.slice(0, 5).join(', ');
-  if (level === 'Covered') return 'No change needed. Clause ' + (best ? best.id : '') + ' covers this requirement; review it when the requirement changes.';
-  if (level === 'Partial') return 'Extend clause ' + (best ? best.id : 'the closest clause') + ' to cover: ' + (terms || 'the requirement as written') + '. Confirm the owner and a due date.';
-  return 'Add a policy clause for this requirement' + (terms ? ' covering: ' + terms : '') + '. Assign an owner and a due date.';
+// Topic library: what a policy should contain for each kind of requirement, how common market practice handles it,
+// and the evidence an auditor or the regulator would expect to see. These are general practice patterns, not
+// benchmarks taken from any named bank.
+const GAP_TOPICS = [
+  { key: 'screening', re: /sanction|screen|watch.?list|designated|adverse media|name match/i,
+    add: 'the screening scope (customers, beneficial owners, related parties, counterparties), the list sources, how often lists are refreshed, and who clears potential matches',
+    practice: 'Banks commonly screen at onboarding and on every list update, with potential matches cleared by a second reviewer and the reason recorded.',
+    evidence: 'screening scope document, list-update log with dates, and a sample of cleared alerts with reasons' },
+  { key: 'monitoring', re: /transaction monitor|monitor|scenario|threshold|alert/i,
+    add: 'the monitoring scenarios and thresholds, who tunes them, and how often they are reviewed',
+    practice: 'Common practice is an annual scenario and threshold review, backed by a back-test that shows how many alerts turn into reports.',
+    evidence: 'scenario inventory, tuning memo, and alert-to-report conversion figures per scenario' },
+  { key: 'str', re: /suspicious|STR|SAR|goAML|financial intelligence|FIU|report to/i,
+    add: 'the internal escalation route from alert to MLRO decision, the time allowed at each step, and who files the report',
+    practice: 'Banks usually set an internal clock for each step and keep a register that records both filed reports and the reasons for not filing.',
+    evidence: 'escalation log with timestamps, the MLRO decision memo, and the filing confirmation' },
+  { key: 'cdd', re: /due diligence|beneficial owner|verif|know your customer|KYC|customer risk|identify (the )?customer/i,
+    add: 'the verification documents for each customer type, the beneficial-ownership threshold, and the refresh cycle by risk rating',
+    practice: 'A typical design refreshes high-risk customer files more often than low-risk ones, and records the refresh date on the file.',
+    evidence: 'CDD checklist per customer type, refresh schedule, and a sample of verified files' },
+  { key: 'pep', re: /politically exposed|PEP\b|senior management approv/i,
+    add: 'the PEP definition and classification, the source-of-wealth evidence required, and the senior management approval step',
+    practice: 'Banks commonly require senior management sign-off for PEP onboarding and periodic review, with enhanced monitoring for the relationship.',
+    evidence: 'PEP register, approval records, and source-of-wealth files' },
+  { key: 'records', re: /retain|retention|record|keep .*years|maintain .*records/i,
+    add: 'what is retained, where it is kept, for how long, and how quickly it can be produced for the regulator',
+    practice: 'Many banks set a retrieval standard (for example, within a set number of working days) and test it with a sample request each year.',
+    evidence: 'retention schedule, system of record for each data type, and the results of a retrieval test' },
+  { key: 'risk', re: /risk assessment|risk-based|business-wide|typolog|enterprise.?wide/i,
+    add: 'the scope and method of the business-wide risk assessment, its refresh cycle, and senior management sign-off',
+    practice: 'It is common to refresh the assessment annually and to re-run it after a material change such as a new product or a new country.',
+    evidence: 'signed risk assessment, the change log, and the approval minute' },
+  { key: 'training', re: /train|awareness|course|certif/i,
+    add: 'the training content by role, the frequency, the assessment at the end, and the completion target',
+    practice: 'Typical programmes are role-based, run annually, and track completion for in-scope staff with escalation for overdue staff.',
+    evidence: 'training matrix, completion report, and assessment results' },
+  { key: 'governance', re: /board|committee|oversight|report(s|ed)? to|compliance officer|MLRO/i,
+    add: 'the accountable committee or officer, the reporting frequency to the board, and the minute that records the review',
+    practice: 'Banks usually report key AML metrics to the board or a risk committee each quarter and minute the discussion.',
+    evidence: 'board or committee pack and minutes' },
+  { key: 'timing', re: /within|no later than|days|hours|working day/i,
+    add: 'the deadline in the requirement and an internal control that tracks it',
+    practice: 'Banks often build the deadline into a workflow tool with reminders before the due date.',
+    evidence: 'deadline tracker and evidence of on-time completion' }
+];
+
+function gapTopic(text) {
+  return GAP_TOPICS.find(t => t.re.test(text)) || null;
+}
+
+function recommend(row) {
+  const level = row.level, text = row.text || '', id = row.clauseId || '', score = row.score || 0;
+  const topic = gapTopic(text);
+  const missing = (row.missing || []).slice(0, 5).join(', ');
+  const figure = row.note ? ' Check the figure: ' + row.note.replace(/^Figure in the requirement \(/, 'the requirement states ').replace(/\) does not appear.*$/, ' and the matched clause does not show it.') : '';
+  if (level === 'Covered') {
+    return 'Keep clause ' + id + ' (term match ' + score + '%). Test it once a year: pick a sample and show the control worked in practice.' + figure;
+  }
+  if (level === 'Partial') {
+    const add = topic ? topic.add : (missing ? 'the terms that are missing: ' + missing : 'the requirement as written');
+    const practice = topic ? ' ' + topic.practice : '';
+    const evidence = topic ? ' Keep as evidence: ' + topic.evidence + '.' : '';
+    return 'Amend clause ' + (id || 'the closest clause') + ' (term match ' + score + '%). Add ' + add + '.' + practice + evidence + figure + ' Assign an owner and a due date.';
+  }
+  const add = topic ? topic.add : (missing ? 'the terms: ' + missing : 'the requirement as written');
+  const practice = topic ? ' ' + topic.practice : '';
+  const evidence = topic ? ' Keep as evidence: ' + topic.evidence + '.' : '';
+  const wording = 'Suggested clause: "The bank shall meet the following requirement: ' + text.replace(/"/g, "'").replace(/[.\s]+$/, "").slice(0, 220) + '. The control owner is [role], reviewed [frequency]."';
+  return 'Add a new policy clause for this requirement. It should set out ' + add + '.' + practice + evidence + figure + ' ' + wording + ' Assign an owner and a due date.';
 }
 
 function analyseGap(regText, polText) {
@@ -445,9 +509,8 @@ function analyseGap(regText, polText) {
       note.push('Figure in the requirement (' + reqNums.join(', ') + ') does not appear in the matched clause: check the value.');
     }
     const missing = best ? r.t.filter(w => !best.t.has(w)).slice(0, 8) : r.t.slice(0, 8);
-    const recommendation = recommend(level, best, missing);
-    return { id: r.id, text: r.text, level, score: Math.round(bestScore * 100), clauseId: best ? best.id : '', clause: best ? best.text : '', missing, note: note.join(' '),
-      recommendation, decision: '', decisionNote: '', decidedBy: '', decidedAt: '' };
+    const row = { id: r.id, text: r.text, level, score: Math.round(bestScore * 100), clauseId: best ? best.id : '', clause: best ? best.text : '', missing, note: note.join(' ') };
+    return { ...row, recommendation: recommend(row), decision: '', decisionNote: '', decidedBy: '', decidedAt: '' };
   });
   const counts = { Covered: 0, Partial: 0, Gap: 0 };
   rows.forEach(r => counts[r.level]++);
@@ -501,7 +564,7 @@ app.get('/api/gap-analyses/:id', requireApproved, wrap(async (req, res) => {
   if (!x) return res.status(404).json({ error: 'Not found.' });
   const parsed = JSON.parse(x.result);
   parsed.rows = parsed.rows.map(r => ({ decision: '', decisionNote: '', decidedBy: '', decidedAt: '', ...r,
-    recommendation: r.recommendation || recommend(r.level, r.clauseId ? { id: r.clauseId } : null, r.missing || []) }));
+    recommendation: recommend(r) }));
   res.json({ analysis: { id: Number(x.id), name: x.name, circularId: x.circular_id, policyId: x.policy_id, createdAt: x.created_at, ...parsed } });
 }));
 
@@ -529,7 +592,7 @@ app.get('/api/overview', requireApproved, wrap(async (req, res) => {
   const ana = await db.execute('SELECT id, name, created_at, result FROM gap_analyses ORDER BY id DESC');
   const analyses = ana.rows.map(x => {
     const r = JSON.parse(x.result);
-    r.rows = r.rows.map(f => ({ decision: '', ...f, recommendation: f.recommendation || recommend(f.level, f.clauseId ? { id: f.clauseId } : null, f.missing || []) }));
+    r.rows = r.rows.map(f => ({ decision: '', ...f, recommendation: recommend(f) }));
     const findings = r.rows.filter(f => f.level !== 'Covered');
     const pending = findings.filter(f => !f.decision);
     return { id: Number(x.id), name: x.name, createdAt: x.created_at, compareLabel: r.compareLabel || '', regLabel: r.regLabel || '', targetLabel: r.targetLabel || '',
