@@ -458,10 +458,26 @@ app.get('/api/policies/:id/text', requireApproved, wrap(async (req, res) => {
 
 app.post('/api/gap-analyses', requireApproved, wrap(async (req, res) => {
   const b = req.body;
-  if (!String(b.reg || '').trim() || !String(b.pol || '').trim()) return res.status(400).json({ error: 'Both the regulatory text and the policy text are needed.' });
-  const result = analyseGap(b.reg, b.pol);
+  const kind = b.targetKind === 'circular' ? 'circular' : 'policy';
+  const regCirc = (await db.execute({ sql: 'SELECT ref, title FROM circulars WHERE id = ?', args: [b.circularId || 0] })).rows[0];
+  let reg = String(b.reg || '');
+  let pol = String(b.pol || '');
+  if (!reg.trim() && regCirc) reg = await documentText('circulars', 'circular_files', 'circular_id', b.circularId);
+  if (!pol.trim() && b.targetId) pol = await documentText(kind, kind === 'circular' ? 'circular_files' : 'policy_files', kind === 'circular' ? 'circular_id' : 'policy_id', b.targetId);
+  if (!reg.trim() || !pol.trim()) return res.status(400).json({ error: 'Both sides need text: attach a PDF to each, or paste or upload the text.' });
+  let targetLabel = 'Pasted text';
+  if (b.targetId) {
+    const t = kind === 'circular'
+      ? (await db.execute({ sql: 'SELECT ref, title FROM circulars WHERE id = ?', args: [b.targetId] })).rows[0]
+      : (await db.execute({ sql: 'SELECT name FROM policies WHERE id = ?', args: [b.targetId] })).rows[0];
+    if (t) targetLabel = kind === 'circular' ? t.ref : t.name;
+  }
+  const regLabel = regCirc ? regCirc.ref : 'Pasted regulation text';
+  const result = analyseGap(reg, pol);
+  Object.assign(result, { targetKind: kind, targetId: b.targetId ? Number(b.targetId) : null, targetLabel, regLabel,
+    compareLabel: (kind === 'circular' ? 'Circular vs circular' : 'Circular vs policy') });
   const r = await db.execute({ sql: 'INSERT INTO gap_analyses (name, circular_id, policy_id, result) VALUES (?, ?, ?, ?)',
-    args: [b.name || '', b.circularId ? Number(b.circularId) : null, b.policyId ? Number(b.policyId) : null, JSON.stringify(result)] });
+    args: [b.name || '', b.circularId ? Number(b.circularId) : null, kind === 'policy' && b.targetId ? Number(b.targetId) : null, JSON.stringify(result)] });
   await audit(req.user.email, `Ran gap analysis: ${b.name || 'untitled'} (${result.counts.Gap} gaps, ${result.counts.Partial} partial)`);
   res.status(201).json({ ok: true, id: Number(r.lastInsertRowid) });
 }));

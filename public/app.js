@@ -194,8 +194,9 @@
         '<p class="muted">Pick a circular and a policy. Their extracted PDF text is used. Or upload or paste text. The screen finds requirement sentences (words such as must, shall, retain, verify) and matches each to the closest policy clause. Every finding needs review by a compliance professional.</p>' +
         '<form id="gapForm"><div class="row">' +
         '<label>Analysis name<input name="name" placeholder="e.g. Operational risk vs OPS-POL-01"></label>' +
-        '<label>Circular<select name="circularId">' + cOpts + '</select></label>' +
-        '<label>Policy<select name="policyId">' + pOpts + '</select></label></div>' +
+        '<label>Regulation (circular)<select name="circularId">' + cOpts + '</select></label>' +
+        '<label>Compare against<select name="target"><optgroup label="Policy">' + policies.map(p => '<option value="policy:' + p.id + '">' + esc(p.name) + '</option>').join('') +
+        '</optgroup><optgroup label="Circular">' + circulars.map(c => '<option value="circular:' + c.id + '">' + esc(c.ref) + '</option>').join('') + '</optgroup></select></label></div>' +
         '<div class="row"><label>Upload regulation text (.txt or .md)<input type="file" accept=".txt,.md,.csv" data-file="reg"></label>' +
         '<label>Upload policy text (.txt or .md)<input type="file" accept=".txt,.md,.csv" data-file="pol"></label></div>' +
         '<label>Regulatory requirements text<textarea name="reg" id="regText"></textarea></label>' +
@@ -219,7 +220,8 @@
       '<div class="stat"><b>' + g.counts.Covered + '</b><span><span class="pill Covered">Covered</span></span></div>' +
       '<div class="stat"><b>' + g.counts.Partial + '</b><span><span class="pill Partial">Partial</span></span></div>' +
       '<div class="stat"><b>' + g.counts.Gap + '</b><span><span class="pill Gap">Gap</span></span></div></div>' +
-      '<div class="card"><h2>' + esc(g.name || 'Gap analysis') + '</h2><p class="muted">Run ' + esc(g.createdAt) + ' · ' + g.reqCount + ' requirement sentences · ' + g.clauseCount + ' policy clauses</p>' +
+      '<div class="card"><h2>' + esc(g.name || 'Gap analysis') + '</h2><p class="muted">' + esc(g.compareLabel || '') + ': ' + esc(g.regLabel || '') + ' vs ' + esc(g.targetLabel || '') +
+      ' · run ' + esc(g.createdAt) + ' · ' + g.reqCount + ' requirement sentences · ' + g.clauseCount + ' clauses in the comparison text</p>' +
       '<table><tr><th>Req</th><th>Requirement</th><th>Result</th><th>Closest policy clause</th></tr>' +
       (rows || '<tr><td colspan=4 class="muted">No requirement sentences found. Check the text includes words such as must or shall.</td></tr>') + '</table></div>' +
       '<div class="card"><h2>Turn gaps into actions</h2>' +
@@ -467,11 +469,8 @@
         }
       }
       if (f.id === 'gapForm') {
-        const body = { name: d.name, circularId: d.circularId, policyId: d.policyId, reg: d.reg, pol: d.pol };
-        const load = async (kind, id) => (await api('/api/' + kind + '/' + id + '/text')).text;
-        if (!body.reg.trim() && body.circularId) body.reg = await load('circulars', body.circularId);
-        if (!body.pol.trim() && body.policyId) body.pol = await load('policies', body.policyId);
-        if (!body.reg.trim() || !body.pol.trim()) return render('Choose a circular or policy with an attached PDF, or paste or upload the text.', true);
+        const [targetKind, targetId] = String(d.target || 'policy:').split(':');
+        const body = { name: d.name, circularId: d.circularId, targetKind, targetId, reg: d.reg, pol: d.pol };
         const created = await api('/api/gap-analyses', { method: 'POST', body });
         gapCurrent = created.id; gapTab = 'result';
         return render('Gap analysis run.');
