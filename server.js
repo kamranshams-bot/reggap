@@ -420,61 +420,79 @@ function gapSentences(t) {
 }
 function gapNumbers(x) { return (String(x).match(/\d+/g) || []); }
 
-// Topic library: what a policy should contain for each kind of requirement, how common market practice handles it,
-// and the evidence an auditor or the regulator would expect to see. These are general practice patterns, not
-// benchmarks taken from any named bank.
+// ---- Gap recommendations ----
+// Each finding is matched to a topic below by keywords in the requirement text (first match wins).
+// A topic gives: add (what the clause should cover), practice (how UAE guidance or common practice handles it),
+// evidence (what to keep for audit), and src (the documents the practice text is based on).
+// Practice text is paraphrased from the sources listed in src. Topics with no UAE source say so in the text.
+// recommend() is run when an analysis is saved and again each time it is read, so the wording always
+// follows the current topic library.
 const GAP_TOPICS = [
   { key: 'screening', re: /sanction|screen|watch.?list|designated|adverse media|name match/i,
     add: 'the screening scope (customers, beneficial owners, related parties, counterparties), the list sources, how often lists are refreshed, and who clears potential matches',
-    practice: 'Banks commonly screen at onboarding and on every list update, with potential matches cleared by a second reviewer and the reason recorded.',
-    evidence: 'screening scope document, list-update log with dates, and a sample of cleared alerts with reasons' },
+    practice: 'CBUAE guidance on transaction monitoring and sanctions screening expects payments to be screened before they complete, so that a payment can still be stopped (CBUAE TM and Sanctions Screening Guidance, 2021). A May 2026 CBUAE thematic review tested screening against the UAE local list and the UNSC list in banks.',
+    evidence: 'screening scope and risk appetite approved by senior management, list-update log with dates, and a sample of cleared alerts with reasons',
+    src: ['CBUAE Guidance on Transaction Monitoring and Sanctions Screening (2021): https://cbuae.thomsonreuters.com/node/949', 'CBUAE Thematic Review on Screening against UAE Local List and UNSC Sanctions List (May 2026): https://centralbank.ae/media/vzbe24pd/thematic-review-on-compliance-with-screening-against-uae-local-list-and-unsc-sanctions-list-in-the-banking-sector.pdf'] },
   { key: 'monitoring', re: /transaction monitor|monitor|scenario|threshold|alert/i,
     add: 'the monitoring scenarios and thresholds, who tunes them, and how often they are reviewed',
-    practice: 'Common practice is an annual scenario and threshold review, backed by a back-test that shows how many alerts turn into reports.',
-    evidence: 'scenario inventory, tuning memo, and alert-to-report conversion figures per scenario' },
+    practice: 'CBUAE guidance expects transaction monitoring to be reassessed on a periodic and event-driven basis, including whether scenarios and calibration are still relevant (CBUAE TM and Sanctions Screening Guidance, 2021). It also says banks should not rely only on monitoring systems to find unusual activity.',
+    evidence: 'scenario inventory, tuning memo, and alert-to-report conversion figures per scenario',
+    src: ['CBUAE Guidance on Transaction Monitoring and Sanctions Screening (2021), TM post-implementation testing: https://cbuae.thomsonreuters.com/node/983', 'CBUAE Guidance on Transaction Monitoring, purpose of monitoring: https://cbuae.thomsonreuters.com/en/entiresection/455'] },
   { key: 'str', re: /suspicious|STR|SAR|goAML|financial intelligence|FIU|report to/i,
     add: 'the internal escalation route from alert to MLRO decision, the time allowed at each step, and who files the report',
-    practice: 'Banks usually set an internal clock for each step and keep a register that records both filed reports and the reasons for not filing.',
-    evidence: 'escalation log with timestamps, the MLRO decision memo, and the filing confirmation' },
+    practice: 'Suspicious reports go to the FIU through goAML without delay (CBUAE STR guidance). The 2021 guidance set a 35-calendar-day limit from detection, and a case investigator decision within the first 20 days from alert generation (Squire Patton Boggs summary of the 2021 CBUAE guidance). Check the current rulebook for any later change.',
+    evidence: 'escalation log with timestamps, the MLRO decision memo, and the goAML filing confirmation',
+    src: ['CBUAE AML/CFT Guidance for LFIs on Suspicious Transaction Reporting: https://www.centralbank.ae/media/hrgcmalf/amlcft-guidance-for-licensed-financial-institutions-on-suspicious-transaction-reporting.pdf', 'CBUAE STR guidance, timelines table: https://cbuae.thomsonreuters.com/en/entiresection/481', 'Squire Patton Boggs summary of the 2021 CBUAE guidance (35 days, 20 days): https://squirepattonboggs.com/-/media/files/insights/publications/2021/08/new-central-bank-guidance-for-uae-financial-institutions-on-suspicious-activity-transaction-reporting/uae_fin_inst.pdf'] },
   { key: 'cdd', re: /due diligence|beneficial owner|verif|know your customer|KYC|customer risk|identify (the )?customer/i,
     add: 'the verification documents for each customer type, the beneficial-ownership threshold, and the refresh cycle by risk rating',
-    practice: 'A typical design refreshes high-risk customer files more often than low-risk ones, and records the refresh date on the file.',
-    evidence: 'CDD checklist per customer type, refresh schedule, and a sample of verified files' },
+    practice: 'For UAE legal persons, banks must identify and verify the individuals with controlling ownership. A company registry beneficial-ownership report can be requested, but it does not replace independent identification (CBUAE Rulebook, customer due diligence). For higher-risk customers, the rulebook suggests an ownership chart that names everyone with at least 5% (CBUAE Rulebook, section 4.3.2).',
+    evidence: 'CDD checklist per customer type, ownership chart for higher-risk customers, refresh schedule, and a sample of verified files',
+    src: ['CBUAE Rulebook, Customer Due Diligence and Enhanced Due Diligence: https://rulebook.centralbank.ae/en/entiresection/940', 'CBUAE Rulebook, beneficial ownership and registry report: https://cbuae.thomsonreuters.com/node/901', 'CBUAE Rulebook, identification of beneficial owners (5% threshold): https://cbuae.thomsonreuters.com/en/entiresection/902'] },
   { key: 'pep', re: /politically exposed|PEP\b|senior management approv/i,
     add: 'the PEP definition and classification, the source-of-wealth evidence required, and the senior management approval step',
-    practice: 'Banks commonly require senior management sign-off for PEP onboarding and periodic review, with enhanced monitoring for the relationship.',
-    evidence: 'PEP register, approval records, and source-of-wealth files' },
+    practice: 'A customer can need PEP treatment where a beneficial owner or senior manager is a PEP, depending on the PEP ownership and control (CBUAE Rulebook, legal persons and arrangements).',
+    evidence: 'PEP register, approval records, and source-of-wealth files',
+    src: ['CBUAE Rulebook, legal persons and arrangements (PEP as beneficial owner or senior manager): https://rulebook.centralbank.ae/en/entiresection/895'] },
   { key: 'records', re: /retain|retention|record|keep .*years|maintain .*records/i,
     add: 'what is retained, where it is kept, for how long, and how quickly it can be produced for the regulator',
-    practice: 'Many banks set a retrieval standard (for example, within a set number of working days) and test it with a sample request each year.',
-    evidence: 'retention schedule, system of record for each data type, and the results of a retrieval test' },
+    practice: 'CBUAE guidance requires records of transaction monitoring and suspicious reporting to be kept for at least five years, as set out in Article 24 of the AML-CFT Decision (CBUAE TM guidance, 2021).',
+    evidence: 'retention schedule, system of record for each data type, and the results of a retrieval test',
+    src: ['CBUAE Guidance on Transaction Monitoring (record retention, Article 24 of the AML-CFT Decision): https://cbuae.thomsonreuters.com/en/entiresection/455'] },
   { key: 'risk', re: /risk assessment|risk-based|business-wide|typolog|enterprise.?wide/i,
     add: 'the scope and method of the business-wide risk assessment, its refresh cycle, and senior management sign-off',
-    practice: 'It is common to refresh the assessment annually and to re-run it after a material change such as a new product or a new country.',
-    evidence: 'signed risk assessment, the change log, and the approval minute' },
+    practice: 'The CBUAE TM guidance says a TM risk assessment should cover at least customers, products and services, delivery channels and geographic exposure (CBUAE TM guidance, 2021).',
+    evidence: 'signed risk assessment, the change log, and the approval minute',
+    src: ['CBUAE Guidance on Transaction Monitoring and Sanctions Screening (2021), TM risk assessment: https://cbuae.thomsonreuters.com/node/983'] },
   { key: 'training', re: /train|awareness|course|certif/i,
     add: 'the training content by role, the frequency, the assessment at the end, and the completion target',
-    practice: 'Typical programmes are role-based, run annually, and track completion for in-scope staff with escalation for overdue staff.',
-    evidence: 'training matrix, completion report, and assessment results' },
+    practice: 'No UAE source was found for this point. A common approach is role-based training, run annually, with completion tracked for in-scope staff.',
+    evidence: 'training matrix, completion report, and assessment results',
+    src: [] },
   { key: 'governance', re: /board|committee|oversight|report(s|ed)? to|compliance officer|MLRO/i,
     add: 'the accountable committee or officer, the reporting frequency to the board, and the minute that records the review',
-    practice: 'Banks usually report key AML metrics to the board or a risk committee each quarter and minute the discussion.',
-    evidence: 'board or committee pack and minutes' },
+    practice: 'No UAE source was found for this point. A common approach is quarterly AML reporting to the board or risk committee, with the discussion minuted.',
+    evidence: 'board or committee pack and minutes',
+    src: [] },
   { key: 'timing', re: /within|no later than|days|hours|working day/i,
     add: 'the deadline in the requirement and an internal control that tracks it',
-    practice: 'Banks often build the deadline into a workflow tool with reminders before the due date.',
-    evidence: 'deadline tracker and evidence of on-time completion' }
+    practice: 'No UAE source was found for this point. A common approach is a workflow tool that sends reminders before each deadline.',
+    evidence: 'deadline tracker and evidence of on-time completion',
+    src: [] }
 ];
 
+// Returns the first topic whose keywords match the requirement text, or null.
 function gapTopic(text) {
   return GAP_TOPICS.find(t => t.re.test(text)) || null;
 }
 
+// Builds the recommendation text for one finding from its level, requirement text, matched clause and figures.
+// Covered: keep and test. Partial: amend the matched clause. Gap: add a new clause with a draft wording.
 function recommend(row) {
   const level = row.level, text = row.text || '', id = row.clauseId || '', score = row.score || 0;
   const topic = gapTopic(text);
   const missing = (row.missing || []).slice(0, 5).join(', ');
   const figure = row.note ? ' Check the figure: ' + row.note.replace(/^Figure in the requirement \(/, 'the requirement states ').replace(/\) does not appear.*$/, ' and the matched clause does not show it.') : '';
+  const sources = topic && topic.src.length ? ' Sources: ' + topic.src.join('; ') + '.' : (topic ? ' Sources: none found; general practice.' : '');
   if (level === 'Covered') {
     return 'Keep clause ' + id + ' (term match ' + score + '%). Test it once a year: pick a sample and show the control worked in practice.' + figure;
   }
@@ -482,13 +500,13 @@ function recommend(row) {
     const add = topic ? topic.add : (missing ? 'the terms that are missing: ' + missing : 'the requirement as written');
     const practice = topic ? ' ' + topic.practice : '';
     const evidence = topic ? ' Keep as evidence: ' + topic.evidence + '.' : '';
-    return 'Amend clause ' + (id || 'the closest clause') + ' (term match ' + score + '%). Add ' + add + '.' + practice + evidence + figure + ' Assign an owner and a due date.';
+    return 'Amend clause ' + (id || 'the closest clause') + ' (term match ' + score + '%). Add ' + add + '.' + practice + evidence + figure + sources + ' Assign an owner and a due date.';
   }
   const add = topic ? topic.add : (missing ? 'the terms: ' + missing : 'the requirement as written');
   const practice = topic ? ' ' + topic.practice : '';
   const evidence = topic ? ' Keep as evidence: ' + topic.evidence + '.' : '';
-  const wording = 'Suggested clause: "The bank shall meet the following requirement: ' + text.replace(/"/g, "'").replace(/[.\s]+$/, "").slice(0, 220) + '. The control owner is [role], reviewed [frequency]."';
-  return 'Add a new policy clause for this requirement. It should set out ' + add + '.' + practice + evidence + figure + ' ' + wording + ' Assign an owner and a due date.';
+  const wording = 'Suggested clause: "The bank shall meet the following requirement: ' + text.replace(/"/g, "'").replace(/[.\s]+$/, '').slice(0, 220) + '. The control owner is [role], reviewed [frequency]."';
+  return 'Add a new policy clause for this requirement. It should set out ' + add + '.' + practice + evidence + figure + sources + ' ' + wording + ' Assign an owner and a due date.';
 }
 
 function analyseGap(regText, polText) {
