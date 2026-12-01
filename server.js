@@ -249,6 +249,26 @@ app.post('/api/circulars/:id/pdf', requireApproved, express.raw({ type: 'applica
   res.status(201).json({ ok: true, id: Number(r.lastInsertRowid), chars: text.length, suggestions: suggestFromText(text) });
 }));
 
+app.post('/api/circulars/:id/pdf-from-url', requireApproved, wrap(async (req, res) => {
+  const cur = (await db.execute({ sql: 'SELECT * FROM circulars WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Not found.' });
+  let u;
+  try { u = new URL(String(req.body.url || '')); } catch { return res.status(400).json({ error: 'Invalid URL.' }); }
+  const allowed = u.protocol === 'https:' && (u.hostname === 'rulebook.centralbank.ae' || u.hostname === 'www.centralbank.ae' || u.hostname === 'centralbank.ae');
+  if (!allowed) return res.status(400).json({ error: 'Only CBUAE addresses can be imported.' });
+  const r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(60000) });
+  if (!r.ok) return res.status(502).json({ error: 'CBUAE returned HTTP ' + r.status + '.' });
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > 25 * 1024 * 1024 || buf.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'The address did not return a PDF.' });
+  const filename = decodeURIComponent(u.pathname.split('/').pop() || 'circular.pdf').replace(/[^\w .()-]/g, '_').slice(0, 200);
+  let text = '';
+  try { text = await extractPdfText(buf); } catch { text = ''; }
+  const ins = await db.execute({ sql: 'INSERT INTO circular_files (circular_id, filename, data, extracted_text) VALUES (?, ?, ?, ?)',
+    args: [cur.id, filename, buf, text] });
+  await audit(req.user.email, `Imported PDF ${filename} for ${cur.ref} from CBUAE`);
+  res.status(201).json({ ok: true, id: Number(ins.lastInsertRowid), chars: text.length, suggestions: suggestFromText(text) });
+}));
+
 app.get('/api/circulars/:id/files', requireApproved, wrap(async (req, res) => {
   const r = await db.execute({ sql: 'SELECT id, filename, length(extracted_text) AS chars, uploaded_at FROM circular_files WHERE circular_id = ? ORDER BY id', args: [req.params.id] });
   res.json({ files: r.rows.map(f => ({ id: Number(f.id), filename: f.filename, chars: Number(f.chars), uploadedAt: f.uploaded_at })) });
