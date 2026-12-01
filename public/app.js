@@ -179,6 +179,43 @@
       (files || '<p class="muted">No documents yet.</p>') + '<div id="polText"></div></div>';
   }
 
+  /* ---------- overview dashboard ---------- */
+  async function overviewView() {
+    const d = await api('/api/overview');
+    const today = new Date().toISOString().slice(0, 10);
+    const overdue = d.circulars.filter(c => !c.signed && c.deadline && c.deadline < today).length;
+    const noPdf = d.circulars.filter(c => c.files === 0).length;
+    const pending = d.analyses.reduce((n, a) => n + a.pending, 0);
+    const actions = d.circulars.reduce((n, c) => n + c.openActions, 0);
+    const circRows = d.circulars.map(c => '<tr><td><a class="link" data-open="' + c.id + '">' + esc(c.ref) + '</a></td><td>' + esc(c.title) +
+      '</td><td>' + esc(c.deadline || 'not set') + (!c.signed && c.deadline && c.deadline < today ? ' <span class="over">overdue</span>' : '') +
+      '</td><td>' + c.files + '</td><td>' + c.openActions + '</td><td><span class="pill ' + (c.signed ? 'SignedOff' : c.assessed ? 'Assessed' : 'New') + '">' +
+      (c.signed ? 'Signed off' : c.assessed ? 'Assessed' : 'New') + '</span></td></tr>').join('');
+    const polRows = d.policies.map(p => '<tr><td><a class="link" data-popen="' + p.id + '">' + esc(p.name) + '</a></td><td>' + esc(p.owner) +
+      '</td><td>' + esc(p.version) + '</td><td>' + esc(p.reviewDue || 'not set') + '</td><td>' + p.files + '</td></tr>').join('');
+    const anaCards = d.analyses.map(a => '<div class="card" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+      '<div><b>' + esc(a.name || 'Untitled') + '</b><div class="small">' + esc(a.compareLabel) + ': ' + esc(a.regLabel) + ' vs ' + esc(a.targetLabel) + ' · ' + esc(a.createdAt) + '</div></div>' +
+      '<div><span class="pill Covered">' + a.counts.Covered + ' covered</span> <span class="pill Partial">' + a.counts.Partial + ' partial</span> <span class="pill Gap">' + a.counts.Gap + ' gap</span> ' +
+      '<span class="pill">' + a.pending + ' awaiting decision</span></div></div>' +
+      (a.findings.length ? '<table style="margin-top:10px"><tr><th>Finding</th><th>Result</th><th>Recommendation</th><th>Decision</th></tr>' +
+        a.findings.slice(0, 6).map(f => '<tr><td style="max-width:320px">' + esc(f.text) + '</td><td><span class="pill ' + f.level + '">' + f.level + '</span></td>' +
+          '<td class="small">' + esc(f.recommendation) + '</td><td>' + (f.decision ? esc(f.decision) : '<span class="over">Pending</span>') + '</td></tr>').join('') + '</table>' +
+        (a.findings.length > 6 ? '<p class="small">Showing 6 of ' + a.findings.length + ' findings.</p>' : '') : '<p class="muted">No gaps or partial matches.</p>') +
+      '<p><a class="link" data-gopen="' + a.id + '">Open analysis &rarr;</a></p></div>').join('');
+    return '<div class="grid">' +
+      '<div class="stat"><b>' + d.circulars.length + '</b><span>Circulars</span></div>' +
+      '<div class="stat"><b>' + d.policies.length + '</b><span>Bank policies</span></div>' +
+      '<div class="stat"><b class="' + (overdue ? 'over' : '') + '">' + overdue + '</b><span>Circulars past deadline</span></div>' +
+      '<div class="stat"><b>' + noPdf + '</b><span>Circulars with no PDF</span></div>' +
+      '<div class="stat"><b class="' + (pending ? 'over' : '') + '">' + pending + '</b><span>Findings awaiting decision</span></div>' +
+      '<div class="stat"><b>' + actions + '</b><span>Open actions</span></div></div>' +
+      '<div class="card"><h2>Circulars</h2><table><tr><th>Ref</th><th>Title</th><th>Deadline</th><th>PDFs</th><th>Open actions</th><th>Status</th></tr>' +
+      (circRows || '<tr><td colspan=6 class="muted">No circulars yet.</td></tr>') + '</table></div>' +
+      '<div class="card"><h2>Bank policies</h2><table><tr><th>Policy</th><th>Owner</th><th>Version</th><th>Next review</th><th>PDFs</th></tr>' +
+      (polRows || '<tr><td colspan=5 class="muted">No policies yet.</td></tr>') + '</table></div>' +
+      '<div class="card"><h2>Gap analysis findings</h2>' + (anaCards || '<p class="muted">No gap analysis run yet.</p>') + '</div>';
+  }
+
   /* ---------- gap analysis ---------- */
   let gapTab = 'input', gapCurrent = null;
   function gapTabs() {
@@ -207,11 +244,21 @@
     if (!id) return gapTabs() + '<div class="card muted">No analysis run yet. Use step 1 first.</div>';
     const { analysis: g } = await api('/api/gap-analyses/' + id);
     const runs = analyses.map(a => '<option value="' + a.id + '"' + (a.id === id ? ' selected' : '') + '>' + esc(a.name || 'Untitled') + ' · ' + esc(a.createdAt) + '</option>').join('');
-    const rows = g.rows.map(r => '<tr><td>' + esc(r.id) + '</td><td style="max-width:330px">' + esc(r.text) + '</td>' +
-      '<td><span class="pill ' + r.level + '">' + r.level + '</span><br><span class="small">' + r.score + '% match</span></td>' +
-      '<td class="small">' + (r.clause ? '<b>' + esc(r.clauseId) + ':</b> ' + esc(r.clause) : '<span class="muted">No related clause found</span>') +
-      (r.missing.length && r.level !== 'Covered' ? '<br>Terms not found in clause: ' + esc(r.missing.join(', ')) : '') +
-      (r.note ? '<br><span class="over">' + esc(r.note) + '</span>' : '') + '</td></tr>').join('');
+    const rows = g.rows.map(r => {
+      const decided = r.decision ? '<span class="pill ' + (r.decision === 'Take action' ? 'Partial' : 'Covered') + '">' + esc(r.decision) + '</span>' +
+        (r.decisionNote ? '<div class="small">' + esc(r.decisionNote) + '</div>' : '') + '<div class="small">by ' + esc(r.decidedBy) + ' · ' + esc(r.decidedAt) + '</div>' : '';
+      const form = r.level === 'Covered' ? '<span class="small">No decision needed</span>' :
+        '<div class="decide"><select id="dec-' + esc(r.id) + '">' + ['', 'Take action', 'Accept risk', 'Accept', 'Not applicable'].map(d => '<option' + (d === r.decision ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select>' +
+        '<input id="note-' + esc(r.id) + '" placeholder="Reason or owner" value="' + esc(r.decisionNote) + '">' +
+        '<button class="ghost" data-decide="' + esc(r.id) + '" data-analysis="' + g.id + '">Save decision</button></div>';
+      return '<tr><td>' + esc(r.id) + '</td><td style="max-width:300px">' + esc(r.text) + '</td>' +
+        '<td><span class="pill ' + r.level + '">' + r.level + '</span><br><span class="small">' + r.score + '% match</span></td>' +
+        '<td class="clause">' + (r.clause ? '<b>' + esc(r.clauseId) + ':</b> ' + esc(r.clause) : '<span class="muted">No related clause found</span>') +
+        (r.missing.length && r.level !== 'Covered' ? '<br>Terms not found: ' + esc(r.missing.join(', ')) : '') +
+        (r.note ? '<br><span class="over">' + esc(r.note) + '</span>' : '') + '</td>' +
+        '<td><div class="rec">' + esc(r.recommendation || '') + '</div></td>' +
+        '<td>' + form + (decided ? '<div style="margin-top:6px">' + decided + '</div>' : '') + '</td></tr>';
+    }).join('');
     const open = g.rows.filter(r => r.level !== 'Covered');
     const cOpts = circulars.map(c => '<option value="' + c.id + '"' + (c.id === g.circularId ? ' selected' : '') + '>' + esc(c.ref) + '</option>').join('');
     return gapTabs() + (msg ? notice(msg, isErr) : '') +
@@ -222,8 +269,8 @@
       '<div class="stat"><b>' + g.counts.Gap + '</b><span><span class="pill Gap">Gap</span></span></div></div>' +
       '<div class="card"><h2>' + esc(g.name || 'Gap analysis') + '</h2><p class="muted">' + esc(g.compareLabel || '') + ': ' + esc(g.regLabel || '') + ' vs ' + esc(g.targetLabel || '') +
       ' · run ' + esc(g.createdAt) + ' · ' + g.reqCount + ' requirement sentences · ' + g.clauseCount + ' clauses in the comparison text</p>' +
-      '<table><tr><th>Req</th><th>Requirement</th><th>Result</th><th>Closest policy clause</th></tr>' +
-      (rows || '<tr><td colspan=4 class="muted">No requirement sentences found. Check the text includes words such as must or shall.</td></tr>') + '</table></div>' +
+      '<table><tr><th>Req</th><th>Requirement</th><th>Result</th><th>Closest policy clause</th><th>Recommendation</th><th>Decision</th></tr>' +
+      (rows || '<tr><td colspan=6 class="muted">No requirement sentences found. Check the text includes words such as must or shall.</td></tr>') + '</table></div>' +
       '<div class="card"><h2>Turn gaps into actions</h2>' +
       (open.length ? '<form id="gapToActions" class="row"><label>Circular to attach to<select name="circularId">' + cOpts + '</select></label>' +
         '<label>Owner<input name="owner" required></label><label>Due<input type="date" name="due" required></label>' +
@@ -252,7 +299,8 @@
     document.querySelectorAll('nav button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === view));
     try {
       let html;
-      if (view === 'dash') html = await dashboard();
+      if (view === 'ov') html = await overviewView();
+      else if (view === 'dash') html = await dashboard();
       else if (view === 'circ' && openId) html = await circularDetail(openId, msg, isErr);
       else if (view === 'circ') html = await circularList(msg, isErr);
       else if (view === 'pol' && openId) html = await policyDetail(openId, msg, isErr);
@@ -265,7 +313,7 @@
     }
   }
 
-  function start() { view = 'dash'; openId = null; render(); }
+  function start() { view = 'ov'; openId = null; render(); }
 
   nav.addEventListener('click', e => {
     if (e.target.id === 'logout') { api('/api/logout', { method: 'POST' }).then(() => { me = null; loginView('Logged out.'); }); return; }
@@ -278,6 +326,15 @@
       if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
       if (t.dataset.back) { openId = null; return render(); }
       if (t.dataset.gtab) { gapTab = t.dataset.gtab; return render(); }
+      if (t.dataset.gopen) { view = 'gap'; gapTab = 'result'; gapCurrent = t.dataset.gopen; openId = null; return render(); }
+      if (t.dataset.decide) {
+        const decision = document.getElementById('dec-' + t.dataset.decide).value;
+        const note = document.getElementById('note-' + t.dataset.decide).value;
+        if (!decision) return render('Choose a decision first.', true);
+        await api('/api/gap-analyses/' + t.dataset.analysis + '/rows/' + t.dataset.decide, { method: 'PATCH', body: { decision, note } });
+        gapCurrent = t.dataset.analysis;
+        return render('Decision saved for ' + t.dataset.decide + '.');
+      }
       if (t.dataset.gaptext) {
         const { analysis: g } = await api('/api/gap-analyses/' + t.dataset.gaptext);
         document.getElementById('gaptext').innerHTML = '<pre id="gtxt">' + esc(gapReportText(g)) + '</pre><button class="ghost" data-copy="gtxt">Copy</button> <span class="muted" id="copyMsg"></span>';

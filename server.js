@@ -326,7 +326,7 @@ app.get('/api/files/:fileId/text', requireApproved, wrap(async (req, res) => {
 function extractPolicyFields(text) {
   const out = { name: '', version: '', approved: '', summary: '' };
   const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean).slice(0, 15);
-  out.name = (lines.find(l => l.length > 5 && l.length < 120 && /(Policy|Framework|Procedure|Standard|Manual)\b/i.test(l)) || '').trim();
+  out.name = (lines.find(l => l.length > 5 && l.length < 120 && !/^[-*\u2022]/.test(l) && !/^Contents/i.test(l) && /(Policy|Framework|Procedure|Standard|Manual)\b/i.test(l)) || '').trim();
   const ver = text.match(/Version\s*:?\s*([\d]+(?:\.[\d]+)*)/i);
   if (ver) out.version = ver[1];
   const dated = text.match(new RegExp('(?:approved|effective|dated|issued)[^\\n.]{0,40}?' + DATE_RE.source, 'i'));
@@ -420,6 +420,13 @@ function gapSentences(t) {
 }
 function gapNumbers(x) { return (String(x).match(/\d+/g) || []); }
 
+function recommend(level, best, missing) {
+  const terms = missing.slice(0, 5).join(', ');
+  if (level === 'Covered') return 'No change needed. Clause ' + (best ? best.id : '') + ' covers this requirement; review it when the requirement changes.';
+  if (level === 'Partial') return 'Extend clause ' + (best ? best.id : 'the closest clause') + ' to cover: ' + (terms || 'the requirement as written') + '. Confirm the owner and a due date.';
+  return 'Add a policy clause for this requirement' + (terms ? ' covering: ' + terms : '') + '. Assign an owner and a due date.';
+}
+
 function analyseGap(regText, polText) {
   const reqs = gapSentences(regText).filter(x => GAP_MODAL.test(x)).map((text, i) => ({ id: 'R' + (i + 1), text, t: gapTerms(text) })).filter(r => r.t.length);
   const clauses = gapSentences(polText).map((text, i) => ({ id: 'P' + (i + 1), text, t: new Set(gapTerms(text)) }));
@@ -438,7 +445,9 @@ function analyseGap(regText, polText) {
       note.push('Figure in the requirement (' + reqNums.join(', ') + ') does not appear in the matched clause: check the value.');
     }
     const missing = best ? r.t.filter(w => !best.t.has(w)).slice(0, 8) : r.t.slice(0, 8);
-    return { id: r.id, text: r.text, level, score: Math.round(bestScore * 100), clauseId: best ? best.id : '', clause: best ? best.text : '', missing, note: note.join(' ') };
+    const recommendation = recommend(level, best, missing);
+    return { id: r.id, text: r.text, level, score: Math.round(bestScore * 100), clauseId: best ? best.id : '', clause: best ? best.text : '', missing, note: note.join(' '),
+      recommendation, decision: '', decisionNote: '', decidedBy: '', decidedAt: '' };
   });
   const counts = { Covered: 0, Partial: 0, Gap: 0 };
   rows.forEach(r => counts[r.level]++);
@@ -490,7 +499,48 @@ app.get('/api/gap-analyses', requireApproved, wrap(async (req, res) => {
 app.get('/api/gap-analyses/:id', requireApproved, wrap(async (req, res) => {
   const x = (await db.execute({ sql: 'SELECT * FROM gap_analyses WHERE id = ?', args: [req.params.id] })).rows[0];
   if (!x) return res.status(404).json({ error: 'Not found.' });
-  res.json({ analysis: { id: Number(x.id), name: x.name, circularId: x.circular_id, policyId: x.policy_id, createdAt: x.created_at, ...JSON.parse(x.result) } });
+  const parsed = JSON.parse(x.result);
+  parsed.rows = parsed.rows.map(r => ({ decision: '', decisionNote: '', decidedBy: '', decidedAt: '', ...r,
+    recommendation: r.recommendation || recommend(r.level, r.clauseId ? { id: r.clauseId } : null, r.missing || []) }));
+  res.json({ analysis: { id: Number(x.id), name: x.name, circularId: x.circular_id, policyId: x.policy_id, createdAt: x.created_at, ...parsed } });
+}));
+
+const DECISIONS = ['Accept', 'Take action', 'Accept risk', 'Not applicable'];
+app.patch('/api/gap-analyses/:id/rows/:rowId', requireApproved, wrap(async (req, res) => {
+  const b = req.body;
+  if (!DECISIONS.includes(b.decision)) return res.status(400).json({ error: 'Choose a decision.' });
+  const x = (await db.execute({ sql: 'SELECT * FROM gap_analyses WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!x) return res.status(404).json({ error: 'Not found.' });
+  const result = JSON.parse(x.result);
+  const row = result.rows.find(r => r.id === req.params.rowId);
+  if (!row) return res.status(404).json({ error: 'Finding not found.' });
+  Object.assign(row, { decision: b.decision, decisionNote: String(b.note || '').slice(0, 1000), decidedBy: req.user.email, decidedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+  await db.execute({ sql: 'UPDATE gap_analyses SET result = ? WHERE id = ?', args: [JSON.stringify(result), x.id] });
+  await audit(req.user.email, `Decided ${row.id} in ${x.name || 'gap analysis'}: ${b.decision}`);
+  res.json({ ok: true });
+}));
+
+app.get('/api/overview', requireApproved, wrap(async (req, res) => {
+  const circ = await db.execute(`SELECT c.*,
+    (SELECT COUNT(*) FROM circular_files f WHERE f.circular_id = c.id) AS files,
+    (SELECT COUNT(*) FROM actions a WHERE a.circular_id = c.id AND a.done = 0) AS open_actions
+    FROM circulars c ORDER BY c.received DESC`);
+  const pol = await db.execute(`SELECT p.*, (SELECT COUNT(*) FROM policy_files f WHERE f.policy_id = p.id) AS files FROM policies p ORDER BY p.name`);
+  const ana = await db.execute('SELECT id, name, created_at, result FROM gap_analyses ORDER BY id DESC');
+  const analyses = ana.rows.map(x => {
+    const r = JSON.parse(x.result);
+    r.rows = r.rows.map(f => ({ decision: '', ...f, recommendation: f.recommendation || recommend(f.level, f.clauseId ? { id: f.clauseId } : null, f.missing || []) }));
+    const findings = r.rows.filter(f => f.level !== 'Covered');
+    const pending = findings.filter(f => !f.decision);
+    return { id: Number(x.id), name: x.name, createdAt: x.created_at, compareLabel: r.compareLabel || '', regLabel: r.regLabel || '', targetLabel: r.targetLabel || '',
+      counts: r.counts, pending: pending.length, findings: findings.map(f => ({ id: f.id, level: f.level, text: f.text, recommendation: f.recommendation, decision: f.decision })) };
+  });
+  res.json({
+    circulars: circ.rows.map(c => ({ id: Number(c.id), ref: c.ref, title: c.title, regulator: c.regulator, received: c.received, deadline: c.deadline,
+      signed: !!c.signed_by, assessed: !!c.assessed, files: Number(c.files), openActions: Number(c.open_actions) })),
+    policies: pol.rows.map(p => ({ id: Number(p.id), name: p.name, owner: p.owner, version: p.version, approved: p.approved, reviewDue: p.review_due, files: Number(p.files) })),
+    analyses
+  });
 }));
 
 app.get('/api/reminders', requireApproved, wrap(async (req, res) => {
