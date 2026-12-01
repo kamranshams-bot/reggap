@@ -47,6 +47,14 @@ export async function initDb() {
         done INTEGER NOT NULL DEFAULT 0,
         last_reminded TEXT NOT NULL DEFAULT ''
       )`,
+      `CREATE TABLE IF NOT EXISTS circular_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        circular_id INTEGER NOT NULL REFERENCES circulars(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        data BLOB NOT NULL,
+        extracted_text TEXT NOT NULL DEFAULT '',
+        uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
       `CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_email TEXT NOT NULL,

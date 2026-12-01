@@ -214,6 +214,60 @@ app.get('/api/circulars/:id/evidence', requireApproved, wrap(async (req, res) =>
 // ---------- reminders ----------
 
 // Overdue and upcoming items, for the dashboard.
+// ---- PDF attachments ----
+async function extractPdfText(buf) {
+  const mod = await import('pdfjs-dist/legacy/build/pdf.js');
+  const pdfjs = mod.default?.getDocument ? mod.default : mod;
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), disableWorker: true, useSystemFonts: true }).promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const content = await (await doc.getPage(p)).getTextContent();
+    pages.push(content.items.map(i => i.str).join(' '));
+  }
+  return pages.join('\n\n').replace(/[ \t]+/g, ' ').trim();
+}
+
+// Heuristic suggestions only: the user reviews them, nothing is overwritten.
+function suggestFromText(text) {
+  const ref = (text.match(/CBUAE[-A-Z0-9\/]*\d{4}|Circular\s*(?:No\.?)?\s*\d+\/\d{4}/i) || [])[0] || '';
+  const effective = (text.match(/(?:effective|came into effect|take effect|takes effect)[^.\n]{0,40}?(\d{1,2}\s+[A-Za-z]+\s+\d{4}|[A-Za-z]+\s+\d{1,2},?\s+\d{4})/i) || [])[1] || '';
+  return { ref, effective };
+}
+
+app.post('/api/circulars/:id/pdf', requireApproved, express.raw({ type: 'application/pdf', limit: '25mb' }), wrap(async (req, res) => {
+  const cur = (await db.execute({ sql: 'SELECT * FROM circulars WHERE id = ?', args: [req.params.id] })).rows[0];
+  if (!cur) return res.status(404).json({ error: 'Not found.' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 5 || req.body.subarray(0, 5).toString() !== '%PDF-') {
+    return res.status(400).json({ error: 'Please upload a PDF file.' });
+  }
+  const filename = String(decodeURIComponent(req.get('x-filename') || 'circular.pdf')).replace(/[^\w .()-]/g, '_').slice(0, 200);
+  let text = '';
+  try { text = await extractPdfText(req.body); } catch { text = ''; }
+  const r = await db.execute({ sql: 'INSERT INTO circular_files (circular_id, filename, data, extracted_text) VALUES (?, ?, ?, ?)',
+    args: [cur.id, filename, req.body, text] });
+  await audit(req.user.email, `Attached PDF ${filename} to ${cur.ref}`);
+  res.status(201).json({ ok: true, id: Number(r.lastInsertRowid), chars: text.length, suggestions: suggestFromText(text) });
+}));
+
+app.get('/api/circulars/:id/files', requireApproved, wrap(async (req, res) => {
+  const r = await db.execute({ sql: 'SELECT id, filename, length(extracted_text) AS chars, uploaded_at FROM circular_files WHERE circular_id = ? ORDER BY id', args: [req.params.id] });
+  res.json({ files: r.rows.map(f => ({ id: Number(f.id), filename: f.filename, chars: Number(f.chars), uploadedAt: f.uploaded_at })) });
+}));
+
+app.get('/api/files/:fileId', requireApproved, wrap(async (req, res) => {
+  const f = (await db.execute({ sql: 'SELECT filename, data FROM circular_files WHERE id = ?', args: [req.params.fileId] })).rows[0];
+  if (!f) return res.status(404).json({ error: 'Not found.' });
+  res.set('Content-Type', 'application/pdf');
+  res.set('Content-Disposition', 'inline; filename="' + f.filename + '"');
+  res.send(Buffer.from(f.data));
+}));
+
+app.get('/api/files/:fileId/text', requireApproved, wrap(async (req, res) => {
+  const f = (await db.execute({ sql: 'SELECT extracted_text FROM circular_files WHERE id = ?', args: [req.params.fileId] })).rows[0];
+  if (!f) return res.status(404).json({ error: 'Not found.' });
+  res.json({ text: f.extracted_text });
+}));
+
 app.get('/api/reminders', requireApproved, wrap(async (req, res) => {
   const soon = addDays(WINDOW_DAYS);
   const now = today();

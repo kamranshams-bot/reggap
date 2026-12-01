@@ -94,10 +94,17 @@
       (a.done ? 'checked' : '') + ' style="width:auto"> ' + (a.done ? 'Done' : 'Open') + '</td>' +
       '<td><button class="danger" data-rmact="' + a.id + '">Remove</button></td></tr>').join('');
     const canSign = c.assessed && c.actions.every(a => a.done);
+    const { files } = await api('/api/circulars/' + id + '/files');
+    const fileRows = files.map(f => '<tr><td><a class="link" href="/api/files/' + f.id + '" target="_blank">' + esc(f.filename) +
+      '</a></td><td>' + f.chars + ' characters extracted</td><td><button class="ghost" data-text="' + f.id + '">View extracted text</button></td></tr>').join('');
+    const docs = '<div class="card"><h2>Documents</h2><p class="muted">Upload the circular PDF. Its text is extracted so it can be searched and used for the gap analysis.</p>' +
+      '<label>Upload PDF<input type="file" id="pdfUpload" accept="application/pdf"></label>' +
+      '<table><tr><th>File</th><th>Text</th><th></th></tr>' + (fileRows || '<tr><td colspan=3 class="muted">No documents yet.</td></tr>') + '</table>' +
+      '<div id="pdfText"></div></div>';
     return '<a class="link" data-back="1">&larr; All circulars</a>' +
       '<div class="card"><h2>' + esc(c.ref) + ' - ' + esc(c.title) + '</h2>' +
       '<p class="muted">' + esc(c.regulator) + ' · received ' + esc(c.received) + ' · deadline ' + esc(c.deadline || 'not set') + '</p>' +
-      '<p>' + esc(c.summary) + '</p>' +
+      '<p>' + esc(c.summary) + '</p>' + docs +
       '<label><input type="checkbox" id="assessed" ' + (c.assessed ? 'checked' : '') + ' style="width:auto"> Impact assessed</label>' +
       '<label>Deadline<input type="date" id="deadline" value="' + esc(c.deadline) + '"></label></div>' +
       '<div class="card"><h2>Actions</h2>' + (msg ? notice(msg, isErr) : '') +
@@ -158,6 +165,10 @@
       if (t.dataset.rmact) { await api('/api/actions/' + t.dataset.rmact, { method: 'DELETE' }); return render('Action removed.'); }
       if (t.dataset.approve) { await api('/api/admin/users/' + t.dataset.approve, { method: 'POST', body: { status: 'approved' } }); return render(); }
       if (t.dataset.reject) { await api('/api/admin/users/' + t.dataset.reject, { method: 'POST', body: { status: 'rejected' } }); return render(); }
+      if (t.dataset.text) {
+        const { text } = await api('/api/files/' + t.dataset.text + '/text');
+        document.getElementById('pdfText').innerHTML = '<pre>' + esc(text || 'No text could be extracted from this PDF (it may be a scanned image).') + '</pre>';
+      }
       if (t.dataset.evidence) {
         const txt = await api('/api/circulars/' + t.dataset.evidence + '/evidence');
         document.getElementById('evidence').innerHTML = '<pre>' + esc(txt) + '</pre>';
@@ -169,6 +180,17 @@
     const t = e.target;
     try {
       if (t.dataset.done) { await api('/api/actions/' + t.dataset.done, { method: 'PATCH', body: { done: t.checked } }); return render('Action updated.'); }
+      if (t.id === 'pdfUpload') {
+        const file = t.files[0];
+        if (!file) return;
+        const res = await fetch('/api/circulars/' + openId + '/pdf', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name) }, body: file });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Upload failed.');
+        const sg = body.suggestions;
+        const hint = (sg.ref ? ' Detected reference: ' + sg.ref + '.' : '') + (sg.effective ? ' Detected effective date: ' + sg.effective + '.' : '');
+        return render((body.chars ? 'PDF attached and text extracted (' + body.chars + ' characters).' : 'PDF attached, but no text could be extracted.') + hint);
+      }
       if (t.id === 'assessed') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { assessed: t.checked } }); return render('Saved.'); }
       if (t.id === 'deadline') { await api('/api/circulars/' + openId, { method: 'PATCH', body: { deadline: t.value } }); return render('Deadline saved.'); }
     } catch (err) { render(err.message, true); }
