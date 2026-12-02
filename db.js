@@ -81,6 +81,22 @@ export async function initDb() {
         result TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
+      `CREATE TABLE IF NOT EXISTS news_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        country TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL UNIQUE,
+        published TEXT NOT NULL DEFAULT '',
+        fetched_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS news_status (
+        source TEXT PRIMARY KEY,
+        checked_at TEXT NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT '',
+        items INTEGER NOT NULL DEFAULT 0
+      )`,
       `CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_email TEXT NOT NULL,

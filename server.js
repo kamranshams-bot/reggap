@@ -601,6 +601,101 @@ app.patch('/api/gap-analyses/:id/rows/:rowId', requireApproved, wrap(async (req,
   res.json({ ok: true });
 }));
 
+// ---- Regulatory news feed ----
+// Headlines come from regulator RSS or Atom feeds. The page refreshes them on request when the stored
+// headlines are older than NEWS_MAX_AGE_MS. There is no background timer, because the free Render plan sleeps.
+// Each source that fails is recorded in news_status and shown on the News page, and the others still load.
+const NEWS_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const NEWS_KEEP_DAYS = 120;
+const NEWS_PER_SOURCE = 50;
+// Sources with a confirmed feed. The FCA address comes from a third-party feed directory and has not been
+// opened from the FCA site, so a wrong address appears as an error on the News page.
+// Still to confirm: CBUAE, FinCEN, FATF. OFAC retired its RSS feed in February 2025.
+const NEWS_SOURCES = [
+  { id: 'fca', name: 'FCA', country: 'UK', url: 'https://www.fca.org.uk/news/rss.xml' }
+];
+
+function newsDecode(s) {
+  return String(s || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// Reads <item> (RSS) and <entry> (Atom) blocks. Keeps only items with a title and an http(s) link.
+function parseNewsFeed(xml) {
+  const blocks = String(xml).match(/<(item|entry)[\s>][\s\S]*?<\/(item|entry)>/g) || [];
+  const out = [];
+  for (const b of blocks) {
+    const field = name => {
+      const m = b.match(new RegExp('<' + name + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + name + '>', 'i'));
+      return m ? m[1] : '';
+    };
+    const title = newsDecode(field('title'));
+    let link = newsDecode(field('link'));
+    if (!link) { const h = b.match(/<link[^>]*\shref="([^"]+)"/i); if (h) link = newsDecode(h[1]); }
+    const published = newsDecode(field('pubDate') || field('published') || field('updated') || field('dc:date'));
+    if (!title || !/^https?:\/\//i.test(link)) continue;
+    const t = Date.parse(published);
+    out.push({ title: title.slice(0, 300), url: link.slice(0, 1000), published: Number.isNaN(t) ? '' : new Date(t).toISOString() });
+    if (out.length >= NEWS_PER_SOURCE) break;
+  }
+  return out;
+}
+
+let newsRefreshing = null;
+async function refreshNews(force) {
+  const last = (await db.execute('SELECT MAX(checked_at) AS c FROM news_status')).rows[0].c;
+  if (!force && last && Date.now() - Date.parse(last) < NEWS_MAX_AGE_MS) return;
+  if (!newsRefreshing) {
+    newsRefreshing = (async () => {
+      const now = new Date().toISOString();
+      await Promise.all(NEWS_SOURCES.map(async s => {
+        try {
+          const res = await fetch(s.url, {
+            headers: { 'User-Agent': 'regGap/1.0 (regulatory news reader)', Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9' },
+            signal: AbortSignal.timeout(10000)
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const items = parseNewsFeed((await res.text()).slice(0, 2000000));
+          if (!items.length) throw new Error('no headlines found in the feed');
+          for (const it of items) {
+            await db.execute({ sql: 'INSERT OR IGNORE INTO news_items (source, country, title, url, published, fetched_at) VALUES (?, ?, ?, ?, ?, ?)',
+              args: [s.id, s.country, it.title, it.url, it.published, now] });
+          }
+          await db.execute({ sql: `INSERT INTO news_status (source, checked_at, ok, error, items) VALUES (?, ?, 1, '', ?)
+            ON CONFLICT(source) DO UPDATE SET checked_at = excluded.checked_at, ok = 1, error = '', items = excluded.items`,
+            args: [s.id, now, items.length] });
+        } catch (err) {
+          await db.execute({ sql: `INSERT INTO news_status (source, checked_at, ok, error, items) VALUES (?, ?, 0, ?, 0)
+            ON CONFLICT(source) DO UPDATE SET checked_at = excluded.checked_at, ok = 0, error = excluded.error`,
+            args: [s.id, now, String(err.message || err).slice(0, 200)] });
+        }
+      }));
+      await db.execute({ sql: 'DELETE FROM news_items WHERE fetched_at < ?', args: [new Date(Date.now() - NEWS_KEEP_DAYS * 86400000).toISOString()] });
+    })().finally(() => { newsRefreshing = null; });
+  }
+  return newsRefreshing;
+}
+
+app.get('/api/news', requireApproved, wrap(async (req, res) => {
+  try { await refreshNews(false); } catch (err) { console.error('News refresh failed:', err); }
+  const items = await db.execute(`SELECT id, source, country, title, url, published FROM news_items
+    ORDER BY COALESCE(NULLIF(published, ''), fetched_at) DESC LIMIT 200`);
+  const status = await db.execute('SELECT source, checked_at, ok, error, items FROM news_status');
+  const st = Object.fromEntries(status.rows.map(r => [r.source, r]));
+  res.json({
+    items: items.rows.map(r => ({ id: Number(r.id), source: r.source, country: r.country, title: r.title, url: r.url, published: r.published })),
+    sources: NEWS_SOURCES.map(s => ({ id: s.id, name: s.name, country: s.country,
+      checkedAt: st[s.id] ? st[s.id].checked_at : '', ok: st[s.id] ? !!st[s.id].ok : null,
+      error: st[s.id] ? st[s.id].error : '', items: st[s.id] ? Number(st[s.id].items) : 0 }))
+  });
+}));
+
 app.get('/api/overview', requireApproved, wrap(async (req, res) => {
   const circ = await db.execute(`SELECT c.*,
     (SELECT COUNT(*) FROM circular_files f WHERE f.circular_id = c.id) AS files,

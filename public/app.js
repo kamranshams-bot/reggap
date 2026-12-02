@@ -4,6 +4,7 @@
   const adminTab = document.getElementById('adminTab');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let me = null, view = 'dash', openId = null;
+  let newsMode = 'ticker', newsCountry = 'All';
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -292,6 +293,38 @@
     return out.join('\n');
   }
 
+  /* ---------- regulatory news ---------- */
+  async function newsView() {
+    const data = await api('/api/news');
+    const countries = ['All', ...new Set(data.sources.map(s => s.country))];
+    const items = data.items.filter(i => newsCountry === 'All' || i.country === newsCountry);
+    const dateOf = iso => iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    const checked = data.sources.map(s => s.checkedAt).filter(Boolean).sort().pop();
+    const modes = [['ticker', 'Ticker'], ['list', 'List']].map(([k, label]) =>
+      '<button data-nmode="' + k + '" class="' + (newsMode === k ? 'on' : '') + '">' + label + '</button>').join('');
+    const filter = '<label class="small">Country <select data-ncountry>' + countries.map(c =>
+      '<option' + (c === newsCountry ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></label>';
+    let body;
+    if (!items.length) {
+      body = '<div class="card"><p class="muted">No headlines yet. Some sources may be unreachable; see the status list below.</p></div>';
+    } else if (newsMode === 'ticker') {
+      const group = items.map(i => '<a class="tick" href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer"><b>' + esc(i.country) + '</b> ' +
+        esc(i.title) + ' <span>' + esc(i.source) + (i.published ? ' · ' + esc(dateOf(i.published)) : '') + '</span></a>').join('<span class="sep">•</span>');
+      body = '<div class="ticker" style="--dur:' + Math.max(30, items.length * 6) + 's" aria-label="Regulatory headlines">' +
+        '<div class="ticker-track"><div>' + group + '<span class="sep">•</span></div><div aria-hidden="true">' + group + '<span class="sep">•</span></div></div></div>' +
+        '<div class="ticker-ctl"><button data-npause>Pause</button> <span class="small">Moves on its own. Hover pauses it; use the button to pause for good.</span></div>';
+    } else {
+      body = '<div class="card"><ul class="news-list">' + items.map(i => '<li><a href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer">' +
+        esc(i.title) + '</a><div class="small"><b>' + esc(i.country) + '</b> · ' + esc(i.source) + (i.published ? ' · ' + esc(dateOf(i.published)) : '') + '</div></li>').join('') + '</ul></div>';
+    }
+    const status = '<div class="card"><h2>Sources</h2><table>' + data.sources.map(s => '<tr><td>' + esc(s.name) + ' (' + esc(s.country) + ')</td><td>' +
+      (s.ok ? '<span class="pill Covered">' + s.items + ' headlines</span>' : s.ok === false ? '<span class="pill Gap">Not available</span> <span class="small">' + esc(s.error) + '</span>' : '<span class="muted">Not checked yet</span>') +
+      '</td><td class="small">' + (s.checkedAt ? 'checked ' + esc(dateOf(s.checkedAt)) : '') + '</td></tr>').join('') + '</table></div>';
+    return '<div class="card"><h2>Regulatory news</h2><div class="news-tools"><div class="small">Headlines from regulator feeds. Each one opens the original page.' +
+      (checked ? ' Last checked ' + esc(dateOf(checked)) + '.' : '') + '</div><div class="news-controls">' + filter +
+      '<div class="seg">' + modes + '</div></div></div></div>' + body + status;
+  }
+
   /* ---------- rendering and events ---------- */
   async function render(msg, isErr) {
     nav.hidden = false;
@@ -306,6 +339,7 @@
       else if (view === 'pol' && openId) html = await policyDetail(openId, msg, isErr);
       else if (view === 'pol') html = await policyList(msg, isErr);
       else if (view === 'gap') html = await gapView(msg, isErr);
+      else if (view === 'news') html = await newsView();
       else html = await adminView();
       app.innerHTML = html;
     } catch (err) {
@@ -325,6 +359,8 @@
     try {
       if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
       if (t.dataset.back) { openId = null; return render(); }
+      if (t.dataset.nmode) { newsMode = t.dataset.nmode; return render(); }
+      if (t.dataset.npause) { const tk = document.querySelector('.ticker'); if (tk) { tk.classList.toggle('paused'); t.textContent = tk.classList.contains('paused') ? 'Play' : 'Pause'; } return; }
       if (t.dataset.gtab) { gapTab = t.dataset.gtab; return render(); }
       if (t.dataset.gopen) { view = 'gap'; gapTab = 'result'; gapCurrent = t.dataset.gopen; openId = null; return render(); }
       if (t.dataset.decide) {
@@ -429,6 +465,7 @@
         return;
       }
       if (t.dataset.gview) { gapCurrent = t.value; return render(); }
+      if (t.dataset.ncountry) { newsCountry = t.value; return render(); }
       if (t.dataset.file) {
         const f = t.files && t.files[0];
         if (!f) return;
