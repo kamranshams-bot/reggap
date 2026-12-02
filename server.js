@@ -729,6 +729,36 @@ app.get('/api/news', requireApproved, wrap(async (req, res) => {
   });
 }));
 
+// Chat with an open model hosted on its own server (see docs/oracle-llm-setup.md).
+// LLM_URL is the model server's HTTPS address; LLM_API_KEY is the key it checks.
+const LLM_URL = (process.env.LLM_URL || '').replace(/\/+$/, '');
+const LLM_API_KEY = process.env.LLM_API_KEY || '';
+const LLM_SYSTEM = 'You are the regGap assistant for compliance teams at small UAE and UK financial institutions. ' +
+  'Answer briefly and plainly. Say when you are not sure, and tell the user to check the regulator source before acting.';
+app.post('/api/chat', requireApproved, wrap(async (req, res) => {
+  if (!LLM_URL) return res.status(503).json({ error: 'The chat assistant is not set up yet.' });
+  const incoming = Array.isArray(req.body && req.body.messages) ? req.body.messages : [];
+  const messages = incoming.slice(-12)
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map(m => ({ role: m.role, content: m.content.slice(0, 4000) }));
+  if (!messages.length || messages[messages.length - 1].role !== 'user') return res.status(400).json({ error: 'Send a question first.' });
+  let upstream;
+  try {
+    upstream = await fetch(LLM_URL + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY ? { Authorization: 'Bearer ' + LLM_API_KEY } : {}) },
+      body: JSON.stringify({ messages: [{ role: 'system', content: LLM_SYSTEM }, ...messages], max_tokens: 400, temperature: 0.3, stream: false }),
+      signal: AbortSignal.timeout(120000)
+    });
+  } catch {
+    return res.status(502).json({ error: 'The assistant did not respond. It may be starting up or offline.' });
+  }
+  if (!upstream.ok) return res.status(502).json({ error: 'The assistant returned an error (HTTP ' + upstream.status + ').' });
+  const data = await upstream.json();
+  const reply = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  res.json({ reply: String(reply || '').trim() || 'No answer was returned.' });
+}));
+
 app.get('/api/overview', requireApproved, wrap(async (req, res) => {
   const circ = await db.execute(`SELECT c.*,
     (SELECT COUNT(*) FROM circular_files f WHERE f.circular_id = c.id) AS files,

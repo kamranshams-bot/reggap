@@ -5,6 +5,7 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let me = null, view = 'dash', openId = null;
   let newsMode = 'ticker', newsCountry = 'All';
+  let chatHistory = [];
   let newsPreview = null; // headline open in the reading panel: { url, title, source, country }
 
   async function api(path, opts = {}) {
@@ -346,9 +347,65 @@
       '<iframe src="' + esc(p.url) + '" title="' + esc(p.title) + '" referrerpolicy="no-referrer" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe></aside>';
   }
 
+  /* ---------- chat with the regGap assistant ---------- */
+  function mountChat() {
+    if (document.getElementById('chat-fab')) return;
+    const fab = document.createElement('button');
+    fab.id = 'chat-fab';
+    fab.type = 'button';
+    fab.title = 'Ask the regGap assistant';
+    fab.setAttribute('aria-label', 'Open the regGap assistant');
+    fab.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="#ffffff" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
+    const panel = document.createElement('section');
+    panel.id = 'chat-panel';
+    panel.hidden = true;
+    panel.setAttribute('aria-label', 'regGap assistant');
+    panel.innerHTML = '<div class="chat-head"><b>regGap assistant</b><button type="button" id="chat-close" aria-label="Close">&times;</button></div>' +
+      '<div id="chat-log" class="chat-log"></div>' +
+      '<form id="chat-form" class="chat-form"><input id="chat-input" maxlength="2000" autocomplete="off" placeholder="Ask about a circular, policy or regulation"><button type="submit">Send</button></form>' +
+      '<p class="small chat-note">Answers come from an open model. Check the regulator source before acting.</p>';
+    document.body.append(fab, panel);
+    fab.onclick = () => {
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) document.getElementById('chat-input').focus();
+    };
+    document.getElementById('chat-close').onclick = () => { panel.hidden = true; };
+    document.getElementById('chat-form').onsubmit = sendChat;
+    renderChat();
+  }
+
+  function renderChat() {
+    const log = document.getElementById('chat-log');
+    if (!log) return;
+    log.innerHTML = chatHistory.length
+      ? chatHistory.map(m => '<div class="chat-msg ' + m.role + (m.error ? ' error' : '') + '">' + esc(m.content) + '</div>').join('')
+      : '<p class="small muted">Ask a question to start.</p>';
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function sendChat(e) {
+    e.preventDefault();
+    const input = document.getElementById('chat-input');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    const history = chatHistory.filter(m => !m.pending && !m.error);
+    chatHistory.push({ role: 'user', content: text });
+    chatHistory.push({ role: 'assistant', content: 'Thinking...', pending: true });
+    renderChat();
+    try {
+      const data = await api('/api/chat', { method: 'POST', body: { messages: [...history, { role: 'user', content: text }] } });
+      chatHistory[chatHistory.length - 1] = { role: 'assistant', content: data.reply };
+    } catch (err) {
+      chatHistory[chatHistory.length - 1] = { role: 'assistant', content: err.message || 'The assistant could not answer.', error: true };
+    }
+    renderChat();
+  }
+
   /* ---------- rendering and events ---------- */
   async function render(msg, isErr) {
     nav.hidden = false;
+    mountChat();
     adminTab.hidden = me.role !== 'admin';
     document.querySelectorAll('nav button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === view));
     try {
