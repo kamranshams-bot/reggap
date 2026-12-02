@@ -618,9 +618,9 @@ const NEWS_SOURCES = [
   { id: 'k2', name: 'K2 Integrity', country: 'Global', url: 'https://www.k2integrity.com/en/newsroom/', format: 'page' },
   // CBUAE news comes from an rss.app feed, since its own site blocks automated reads.
   { id: 'cbuae', name: 'CBUAE', country: 'UAE', url: 'https://rss.app/feeds/o07lrL8trZj1NrGX.xml', format: 'feed' },
-  // DFSA news comes from an rss.app feed, since its own site blocks automated reads.
+  // DFSA and ADGM news come from rss.app feeds, since their own sites block automated reads.
   { id: 'dfsa', name: 'DFSA', country: 'UAE', url: 'https://rss.app/feeds/w9cBTcg0AVrtQFD2.xml', format: 'feed' },
-  { id: 'fsra', name: 'ADGM FSRA', country: 'UAE', url: 'https://www.adgm.com/media/announcements', format: 'page' }
+  { id: 'fsra', name: 'ADGM FSRA', country: 'UAE', url: 'https://rss.app/feeds/4yWcXXkyrgCZ59RO.xml', format: 'feed' }
 ];
 
 function newsDecode(s) {
