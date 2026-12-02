@@ -676,10 +676,13 @@ function parseNewsPage(html, baseUrl) {
 }
 
 let newsRefreshing = null;
+const NEWS_BOOT = Date.now();
 async function refreshNews(force) {
-  // Refresh when any source has never been checked or its oldest check is past the limit, so newly added sources are picked up.
+  // Refresh when a source has never been checked, when its last check predates this server start (so a deploy
+  // picks up changed source addresses), or when the oldest check is past the limit.
   const st = (await db.execute('SELECT COUNT(*) AS n, MIN(checked_at) AS c FROM news_status')).rows[0];
-  if (!force && Number(st.n) >= NEWS_SOURCES.length && st.c && Date.now() - Date.parse(st.c) < NEWS_MAX_AGE_MS) return;
+  const oldest = st.c ? Date.parse(st.c) : 0;
+  if (!force && Number(st.n) >= NEWS_SOURCES.length && oldest >= NEWS_BOOT && Date.now() - oldest < NEWS_MAX_AGE_MS) return;
   if (!newsRefreshing) {
     newsRefreshing = (async () => {
       const now = new Date().toISOString();
