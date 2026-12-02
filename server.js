@@ -612,7 +612,13 @@ const NEWS_PER_SOURCE = 50;
 // opened from the FCA site, so a wrong address appears as an error on the News page.
 // Still to confirm: CBUAE, FinCEN, FATF. OFAC retired its RSS feed in February 2025.
 const NEWS_SOURCES = [
-  { id: 'fca', name: 'FCA', country: 'UK', url: 'https://www.fca.org.uk/news/rss.xml' }
+  { id: 'fca', name: 'FCA', country: 'UK', url: 'https://www.fca.org.uk/news/rss.xml', format: 'feed' },
+  // K2 Integrity has no feed, so its newsroom page is read for article links. Its items are firm news and
+  // appearances, not only regulatory updates.
+  { id: 'k2', name: 'K2 Integrity', country: 'Global', url: 'https://www.k2integrity.com/en/newsroom/', format: 'page' },
+  // CBUAE lists each release as a PDF headline with a separate "Discover More" link to its press-release page.
+  // The readable link is the press-release page; the PDF is the fallback.
+  { id: 'cbuae', name: 'CBUAE', country: 'UAE', url: 'https://centralbank.ae/en/news-and-publications/news-and-insights/', format: 'cbuae' }
 ];
 
 function newsDecode(s) {
@@ -647,6 +653,52 @@ function parseNewsFeed(xml) {
   return out;
 }
 
+// Reads article links from a news listing page. Keeps links under the listing path with a headline of 20+ characters.
+function parseNewsPage(html, baseUrl) {
+  const base = new URL(baseUrl);
+  const out = [], seen = new Set();
+  const re = /<a\s[^>]*href="([^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(String(html))) !== null) {
+    let href;
+    try { href = new URL(m[1].replace(/&amp;/g, '&'), base).href; } catch { continue; }
+    const title = newsDecode(m[2]);
+    if (!/^https?:\/\//i.test(href) || title.length < 20 || seen.has(href)) continue;
+    const path = new URL(href).pathname;
+    if (href === base.href || !path.startsWith(base.pathname)) continue;
+    seen.add(href);
+    out.push({ title: title.slice(0, 300), url: href.slice(0, 1000), published: '' });
+    if (out.length >= NEWS_PER_SOURCE) break;
+  }
+  return out;
+}
+
+// CBUAE layout: a headline anchor pointing at a PDF, followed by a "Discover More" anchor to the press-release page.
+// Pair each headline with the next press-release link in the markup and prefer that page as the link.
+function parseCbuaeNews(html, baseUrl) {
+  const base = new URL(baseUrl);
+  const text = String(html);
+  const anchors = [];
+  const re = /<a\s[^>]*href="([^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    anchors.push({ href: m[1].replace(/&amp;/g, '&'), title: newsDecode(m[2]), end: re.lastIndex });
+  }
+  const out = [], seen = new Set();
+  for (let i = 0; i < anchors.length && out.length < NEWS_PER_SOURCE; i++) {
+    const a = anchors[i];
+    if (a.title.length < 20 || !/\/media\//i.test(a.href)) continue;
+    const pressRelease = anchors.slice(i + 1).find(b => b.href.includes('/press-release/'));
+    const target = pressRelease && pressRelease.end - a.end < 2000 ? pressRelease.href : a.href;
+    let url;
+    try { url = new URL(target, base).href; } catch { continue; }
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ title: a.title.slice(0, 300), url: url.slice(0, 1000), published: '' });
+  }
+  return out;
+}
+
 let newsRefreshing = null;
 async function refreshNews(force) {
   const last = (await db.execute('SELECT MAX(checked_at) AS c FROM news_status')).rows[0].c;
@@ -661,7 +713,9 @@ async function refreshNews(force) {
             signal: AbortSignal.timeout(10000)
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
-          const items = parseNewsFeed((await res.text()).slice(0, 2000000));
+          const text = (await res.text()).slice(0, 2000000);
+          const items = s.format === 'cbuae' ? parseCbuaeNews(text, s.url)
+            : s.format === 'page' ? parseNewsPage(text, s.url) : parseNewsFeed(text);
           if (!items.length) throw new Error('no headlines found in the feed');
           for (const it of items) {
             await db.execute({ sql: 'INSERT OR IGNORE INTO news_items (source, country, title, url, published, fetched_at) VALUES (?, ?, ?, ?, ?, ?)',
