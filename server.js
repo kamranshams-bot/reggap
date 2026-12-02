@@ -618,7 +618,10 @@ const NEWS_SOURCES = [
   { id: 'k2', name: 'K2 Integrity', country: 'Global', url: 'https://www.k2integrity.com/en/newsroom/', format: 'page' },
   // CBUAE lists each release as a PDF headline with a separate "Discover More" link to its press-release page.
   // The readable link is the press-release page; the PDF is the fallback.
-  { id: 'cbuae', name: 'CBUAE', country: 'UAE', url: 'https://centralbank.ae/en/news-and-publications/news-and-insights/', format: 'cbuae' }
+  { id: 'cbuae', name: 'CBUAE', country: 'UAE', url: 'https://centralbank.ae/en/news-and-publications/news-and-insights/', format: 'cbuae' },
+  // DFSA (DIFC) and FSRA (ADGM) publish no feed that was confirmed, so their news listings are read for article links.
+  { id: 'dfsa', name: 'DFSA', country: 'UAE', url: 'https://www.dfsa.ae/news', format: 'page' },
+  { id: 'fsra', name: 'ADGM FSRA', country: 'UAE', url: 'https://www.adgm.com/media/announcements', format: 'page' }
 ];
 
 function newsDecode(s) {
