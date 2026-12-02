@@ -5,6 +5,7 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let me = null, view = 'dash', openId = null;
   let newsMode = 'ticker', newsCountry = 'All';
+  let newsPreview = null; // headline open in the reading panel: { url, title, source, country }
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -182,7 +183,7 @@
 
   /* ---------- overview dashboard ---------- */
   async function overviewView() {
-    const d = await api('/api/overview');
+    const [d, news] = await Promise.all([api('/api/overview'), api('/api/news').catch(() => null)]);
     const today = new Date().toISOString().slice(0, 10);
     const overdue = d.circulars.filter(c => !c.signed && c.deadline && c.deadline < today).length;
     const noPdf = d.circulars.filter(c => c.files === 0).length;
@@ -203,7 +204,8 @@
           '<td class="small">' + esc(f.recommendation) + '</td><td>' + (f.decision ? esc(f.decision) : '<span class="over">Pending</span>') + '</td></tr>').join('') + '</table>' +
         (a.findings.length > 6 ? '<p class="small">Showing 6 of ' + a.findings.length + ' findings.</p>' : '') : '<p class="muted">No gaps or partial matches.</p>') +
       '<p><a class="link" data-gopen="' + a.id + '">Open analysis &rarr;</a></p></div>').join('');
-    return '<div class="grid">' +
+    const strip = news && news.items.length ? '<div class="news-strip-head"><h2>Regulatory headlines</h2><a class="link" data-vgo="news">Open News &rarr;</a></div>' + tickerHtml(news.items) : '';
+    return strip + '<div class="grid">' +
       '<div class="stat"><b>' + d.circulars.length + '</b><span>Circulars</span></div>' +
       '<div class="stat"><b>' + d.policies.length + '</b><span>Bank policies</span></div>' +
       '<div class="stat"><b class="' + (overdue ? 'over' : '') + '">' + overdue + '</b><span>Circulars past deadline</span></div>' +
@@ -308,13 +310,9 @@
     if (!items.length) {
       body = '<div class="card"><p class="muted">No headlines yet. Some sources may be unreachable; see the status list below.</p></div>';
     } else if (newsMode === 'ticker') {
-      const group = items.map(i => '<a class="tick" href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer"><b>' + esc(i.country) + '</b> ' +
-        esc(i.title) + ' <span>' + esc(i.source) + (i.published ? ' · ' + esc(dateOf(i.published)) : '') + '</span></a>').join('<span class="sep">•</span>');
-      body = '<div class="ticker" style="--dur:' + Math.max(30, items.length * 6) + 's" aria-label="Regulatory headlines">' +
-        '<div class="ticker-track"><div>' + group + '<span class="sep">•</span></div><div aria-hidden="true">' + group + '<span class="sep">•</span></div></div></div>' +
-        '<div class="ticker-ctl"><button data-npause>Pause</button> <span class="small">Moves on its own. Hover pauses it; use the button to pause for good.</span></div>';
+      body = tickerHtml(items);
     } else {
-      body = '<div class="card"><ul class="news-list">' + items.map(i => '<li><a href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer">' +
+      body = '<div class="card"><ul class="news-list">' + items.map(i => '<li><a href="' + esc(i.url) + '" ' + linkAttrs(i) + '>' +
         esc(i.title) + '</a><div class="small"><b>' + esc(i.country) + '</b> · ' + esc(i.source) + (i.published ? ' · ' + esc(dateOf(i.published)) : '') + '</div></li>').join('') + '</ul></div>';
     }
     const status = '<div class="card"><h2>Sources</h2><table>' + data.sources.map(s => '<tr><td>' + esc(s.name) + ' (' + esc(s.country) + ')</td><td>' +
@@ -322,7 +320,30 @@
       '</td><td class="small">' + (s.checkedAt ? 'checked ' + esc(dateOf(s.checkedAt)) : '') + '</td></tr>').join('') + '</table></div>';
     return '<div class="card"><h2>Regulatory news</h2><div class="news-tools"><div class="small">Headlines from regulator feeds. Each one opens the original page.' +
       (checked ? ' Last checked ' + esc(dateOf(checked)) + '.' : '') + '</div><div class="news-controls">' + filter +
-      '<div class="seg">' + modes + '</div></div></div></div>' + body + status;
+      '<div class="seg">' + modes + '</div></div></div></div>' +
+      '<div class="news-split"><div class="news-main">' + body + '</div>' + newsPaneHtml() + '</div>' + status;
+  }
+
+  // Data attributes that send a headline to the reading panel instead of a new tab.
+  function linkAttrs(i) {
+    return 'data-nopen="' + esc(i.url) + '" data-ntitle="' + esc(i.title) + '" data-nsource="' + esc(i.source) + '" data-ncountry="' + esc(i.country) + '"';
+  }
+
+  function tickerHtml(items) {
+    const dateOf = iso => iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    const group = items.map(i => '<a class="tick" href="' + esc(i.url) + '" ' + linkAttrs(i) + '><b>' + esc(i.country) + '</b> ' +
+      esc(i.title) + ' <span>' + esc(i.source) + (i.published ? ' · ' + esc(dateOf(i.published)) : '') + '</span></a>').join('<span class="sep">•</span>');
+    return '<div class="ticker" style="--dur:' + Math.max(30, items.length * 6) + 's" aria-label="Regulatory headlines">' +
+      '<div class="ticker-track"><div>' + group + '<span class="sep">•</span></div><div aria-hidden="true">' + group + '<span class="sep">•</span></div></div></div>' +
+      '<div class="ticker-ctl"><button data-npause>Pause</button> <span class="small">Moves on its own. Hover pauses it; use the button to pause for good.</span></div>';
+  }
+
+  function newsPaneHtml() {
+    if (!newsPreview) return '<aside class="news-pane"><p class="muted">Select a headline to read it here.</p></aside>';
+    const p = newsPreview;
+    return '<aside class="news-pane"><b>' + esc(p.title) + '</b><div class="small">' + esc(p.country) + ' · ' + esc(p.source) + '</div>' +
+      '<p class="small">If the page stays blank, the site does not allow display here. <a class="link" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">Open the original page</a>.</p>' +
+      '<iframe src="' + esc(p.url) + '" title="' + esc(p.title) + '" referrerpolicy="no-referrer" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe></aside>';
   }
 
   /* ---------- rendering and events ---------- */
@@ -357,6 +378,13 @@
   app.addEventListener('click', async e => {
     const t = e.target;
     try {
+      const nl = t.closest && t.closest('[data-nopen]');
+      if (nl && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+        e.preventDefault();
+        newsPreview = { url: nl.dataset.nopen, title: nl.dataset.ntitle, source: nl.dataset.nsource, country: nl.dataset.ncountry };
+        view = 'news'; openId = null; return render();
+      }
+      if (t.dataset.vgo) { view = t.dataset.vgo; openId = null; return render(); }
       if (t.dataset.open) { view = 'circ'; openId = t.dataset.open; return render(); }
       if (t.dataset.back) { openId = null; return render(); }
       if (t.dataset.nmode) { newsMode = t.dataset.nmode; return render(); }
