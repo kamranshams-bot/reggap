@@ -704,8 +704,9 @@ function parseCbuaeNews(html, baseUrl) {
 
 let newsRefreshing = null;
 async function refreshNews(force) {
-  const last = (await db.execute('SELECT MAX(checked_at) AS c FROM news_status')).rows[0].c;
-  if (!force && last && Date.now() - Date.parse(last) < NEWS_MAX_AGE_MS) return;
+  // Refresh when any source has never been checked or its oldest check is past the limit, so newly added sources are picked up.
+  const st = (await db.execute('SELECT COUNT(*) AS n, MIN(checked_at) AS c FROM news_status')).rows[0];
+  if (!force && Number(st.n) >= NEWS_SOURCES.length && st.c && Date.now() - Date.parse(st.c) < NEWS_MAX_AGE_MS) return;
   if (!newsRefreshing) {
     newsRefreshing = (async () => {
       const now = new Date().toISOString();
